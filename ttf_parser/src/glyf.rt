@@ -5,7 +5,7 @@
 //! composite glyph places other glyphs, at most 32 deep.
 
 use crate::bytes::{fits, i16_at, u16_at, u32_at, u8_at};
-use crate::outline::{F, Rect, RectF, Segment, Transform, of16};
+use crate::outline::{Budget, F, Rect, RectF, Segment, Transform, of16};
 use core::num::MaybeNan;
 
 /// The crate's limit on how deep composite glyphs nest.
@@ -33,7 +33,9 @@ impl<'a> Loca<'a> {
     }
 
     /// The bytes of `glyph_id` in `glyf`, from one offset to the next, if that is not empty.
-    pub fn glyph_range(&self, glyph_id: u16) -> Option<(usize, usize)> {
+    pub fn glyph_range(&self, glyph_id: u16) -> Option<(usize, usize)>
+        ensures { result ≡ specs.glyph_range self.now.data.now self.now.long self.now.len glyph_id }
+    {
         if glyph_id == 65535 {
             return None;
         }
@@ -62,7 +64,9 @@ pub struct GlyphPoint {
 /// The points of a simple glyph, as the crate reads them: the flags with their repeats, then the x and the y
 /// coordinates as deltas. `None` if the header, the end points or the flags are cut short, or if the flags
 /// repeat past the last point. Coordinates past the end of their arrays read as 0.
-pub fn simple_points(d: &[u8], contours: u16) -> Option<Vec<GlyphPoint>> {
+pub fn simple_points(d: &[u8], contours: u16) -> Option<Vec<GlyphPoint>>
+    ensures { result ≡ specs.glyph_points d.now contours }
+{
     let n = contours as usize;
     // The crate's count is a `NonZeroU16`.
     if n == 0 || !fits(d, 0, 2 * n) {
@@ -84,6 +88,8 @@ pub fn simple_points(d: &[u8], contours: u16) -> Option<Vec<GlyphPoint>> {
     let mut left = total as u32;
     let mut x_len: usize = 0;
     let mut y_len: usize = 0;
+    // How many flags were read, which the proof needs.
+    let mut steps: u32 = 0;
     while left > 0 {
         let flags = u8_at(d, s)?;
         s += 1;
@@ -108,6 +114,7 @@ pub fn simple_points(d: &[u8], contours: u16) -> Option<Vec<GlyphPoint>> {
             y_len += 2 * repeats as usize;
         }
         left -= repeats;
+        steps += 1;
     }
     let x_at = s;
     let y_at = x_at + x_len;
@@ -116,7 +123,8 @@ pub fn simple_points(d: &[u8], contours: u16) -> Option<Vec<GlyphPoint>> {
         return None;
     }
     // The points, with the crate's iterators: each reads its own array and gives 0 past its end.
-    let mut ends = Ends { index: 1, left: u16_at(d, 0)? };
+    let first = u16_at(d, 0)?;
+    let mut ends = Ends { index: 1, left: first };
     let mut f = Flags { at: flags_at, end: x_at, repeats: 0, flags: 0 };
     let mut xs = Coords { at: x_at, end: y_at, prev: 0 };
     let mut ys = Coords { at: y_at, end: y_end, prev: 0 };
@@ -140,7 +148,11 @@ struct Ends {
 }
 
 impl Ends {
-    fn next(&mut self, d: &[u8], n: usize) -> bool {
+    fn next(&mut self, d: &[u8], n: usize) -> bool
+        ensures { result ≡ (specs.end_next d.now n self.old.index self.old.left).0 }
+        ensures { self.new.index ≡ (specs.end_next d.now n self.old.index self.old.left).1 }
+        ensures { self.new.left ≡ (specs.end_next d.now n self.old.index self.old.left).2 }
+    {
         if self.left == 0 {
             if (self.index as usize) < n {
                 let end = u16_or_0(d, 2 * self.index as usize);
@@ -158,7 +170,9 @@ impl Ends {
     }
 }
 
-fn u16_or_0(d: &[u8], p: usize) -> u16 {
+fn u16_or_0(d: &[u8], p: usize) -> u16
+    ensures { result ≡ specs.or0 (specs.be16 d.now p) }
+{
     match u16_at(d, p) {
         Some(v) => v,
         None => 0,
@@ -175,7 +189,13 @@ struct Flags {
 }
 
 impl Flags {
-    fn byte(&mut self, d: &[u8]) -> u8 {
+    fn byte(&mut self, d: &[u8]) -> u8
+        ensures { result ≡ specs.byte_below d.now self.old.end self.old.at }
+        ensures { self.new.at ≡ specs.step_below self.old.end self.old.at }
+        ensures { self.new.end ≡ self.old.end }
+        ensures { self.new.repeats ≡ self.old.repeats }
+        ensures { self.new.flags ≡ self.old.flags }
+    {
         if self.at < self.end {
             let b = match u8_at(d, self.at) {
                 Some(b) => b,
@@ -188,7 +208,13 @@ impl Flags {
         }
     }
 
-    fn next(&mut self, d: &[u8]) -> u8 {
+    fn next(&mut self, d: &[u8]) -> u8
+        ensures { result ≡ (specs.flag_next d.now self.old.end self.old.at self.old.repeats self.old.flags).2 }
+        ensures { self.new.at ≡ (specs.flag_next d.now self.old.end self.old.at self.old.repeats self.old.flags).0 }
+        ensures { self.new.repeats ≡ (specs.flag_next d.now self.old.end self.old.at self.old.repeats self.old.flags).1 }
+        ensures { self.new.flags ≡ (specs.flag_next d.now self.old.end self.old.at self.old.repeats self.old.flags).2 }
+        ensures { self.new.end ≡ self.old.end }
+    {
         if self.repeats == 0 {
             self.flags = self.byte(d);
             if self.flags & 8 != 0 {
@@ -210,7 +236,12 @@ struct Coords {
 }
 
 impl Coords {
-    fn next(&mut self, d: &[u8], short: bool, same_or_positive: bool) -> i16 {
+    fn next(&mut self, d: &[u8], short: bool, same_or_positive: bool) -> i16
+        ensures { result ≡ (specs.coord_next d.now self.old.end short same_or_positive self.old.at self.old.prev).1 }
+        ensures { self.new.at ≡ (specs.coord_next d.now self.old.end short same_or_positive self.old.at self.old.prev).0 }
+        ensures { self.new.prev ≡ (specs.coord_next d.now self.old.end short same_or_positive self.old.at self.old.prev).1 }
+        ensures { self.new.end ≡ self.old.end }
+    {
         let mut n: i16 = 0;
         if short {
             if self.at < self.end {
@@ -246,7 +277,9 @@ pub struct Point {
 }
 
 /// The point halfway from `p` to `q`, as the crate's `lerp(q, 0.5)`.
-pub fn half(p: Point, q: Point) -> Point {
+pub fn half(p: Point, q: Point) -> Point
+    ensures { result ≡ specs.half p q }
+{
     let t: F = 0.5;
     Point { x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) }
 }
@@ -264,7 +297,13 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(transform: Transform, bbox: RectF) -> Builder {
+    pub fn new(transform: Transform, bbox: RectF) -> Builder
+        ensures { result.transform ≡ transform }
+        ensures { result.is_default_ts ≡ specs.is_identity transform }
+        ensures { result.first_on_curve ≡ None }
+        ensures { result.first_off_curve ≡ None }
+        ensures { result.last_off_curve ≡ None }
+    {
         Builder {
             transform: transform,
             is_default_ts: transform.is_default(),
@@ -275,23 +314,47 @@ impl Builder {
         }
     }
 
-    fn map(&self, x: F, y: F) -> (F, F) {
+    fn map(&self, x: F, y: F) -> (F, F)
+        ensures { result.0 ≡ (specs.mapped self.now.is_default_ts self.now.transform (record { x = x; y = y })).x }
+        ensures { result.1 ≡ (specs.mapped self.now.is_default_ts self.now.transform (record { x = x; y = y })).y }
+    {
         if self.is_default_ts { (x, y) } else { self.transform.apply(x, y) }
     }
 
-    fn move_to(&mut self, out: &mut Vec<Segment>, p: Point) {
+    fn move_to(&mut self, out: &mut Vec<Segment>, p: Point)
+        ensures { out.new ≡ out.old ++ [ specs.move self.old.is_default_ts self.old.transform p ] }
+        ensures { self.new.transform ≡ self.old.transform }
+        ensures { self.new.is_default_ts ≡ self.old.is_default_ts }
+        ensures { self.new.first_on_curve ≡ self.old.first_on_curve }
+        ensures { self.new.first_off_curve ≡ self.old.first_off_curve }
+        ensures { self.new.last_off_curve ≡ self.old.last_off_curve }
+    {
         let (x, y) = self.map(p.x, p.y);
         self.bbox.extend_by(x, y);
         out.push(Segment::MoveTo(x, y));
     }
 
-    fn line_to(&mut self, out: &mut Vec<Segment>, p: Point) {
+    fn line_to(&mut self, out: &mut Vec<Segment>, p: Point)
+        ensures { out.new ≡ out.old ++ [ specs.line self.old.is_default_ts self.old.transform p ] }
+        ensures { self.new.transform ≡ self.old.transform }
+        ensures { self.new.is_default_ts ≡ self.old.is_default_ts }
+        ensures { self.new.first_on_curve ≡ self.old.first_on_curve }
+        ensures { self.new.first_off_curve ≡ self.old.first_off_curve }
+        ensures { self.new.last_off_curve ≡ self.old.last_off_curve }
+    {
         let (x, y) = self.map(p.x, p.y);
         self.bbox.extend_by(x, y);
         out.push(Segment::LineTo(x, y));
     }
 
-    fn quad_to(&mut self, out: &mut Vec<Segment>, c: Point, p: Point) {
+    fn quad_to(&mut self, out: &mut Vec<Segment>, c: Point, p: Point)
+        ensures { out.new ≡ out.old ++ [ specs.quad self.old.is_default_ts self.old.transform c p ] }
+        ensures { self.new.transform ≡ self.old.transform }
+        ensures { self.new.is_default_ts ≡ self.old.is_default_ts }
+        ensures { self.new.first_on_curve ≡ self.old.first_on_curve }
+        ensures { self.new.first_off_curve ≡ self.old.first_off_curve }
+        ensures { self.new.last_off_curve ≡ self.old.last_off_curve }
+    {
         let (x1, y1) = self.map(c.x, c.y);
         let (x, y) = self.map(p.x, p.y);
         self.bbox.extend_by(x1, y1);
@@ -300,7 +363,15 @@ impl Builder {
     }
 
     /// One point of a contour.
-    pub fn push_point(&mut self, out: &mut Vec<Segment>, p: Point, on_curve: bool, last: bool) {
+    pub fn push_point(&mut self, out: &mut Vec<Segment>, p: Point, on_curve: bool, last: bool)
+        ensures { out.new ≡ out.old ++ (specs.pen_push self.old.is_default_ts self.old.transform (self.old.first_on_curve, self.old.first_off_curve, self.old.last_off_curve) p on_curve last).1 }
+        ensures {
+            (self.new.first_on_curve, self.new.first_off_curve, self.new.last_off_curve) ≡ (specs.pen_push self.old.is_default_ts self.old.transform (self.old.first_on_curve, self.old.first_off_curve, self.old.last_off_curve) p on_curve last).0
+        }
+        ensures { self.new.transform ≡ self.old.transform }
+        ensures { self.new.is_default_ts ≡ self.old.is_default_ts }
+        ensures { length out.new ≤ length out.old + 4 }
+    {
         match self.first_on_curve {
             None => {
                 if on_curve {
@@ -345,7 +416,14 @@ impl Builder {
         }
     }
 
-    fn finish_contour(&mut self, out: &mut Vec<Segment>) {
+    fn finish_contour(&mut self, out: &mut Vec<Segment>)
+        ensures { out.new ≡ out.old ++ specs.pen_close self.old.is_default_ts self.old.transform (self.old.first_on_curve, self.old.first_off_curve, self.old.last_off_curve) }
+        ensures { self.new.first_on_curve ≡ None }
+        ensures { self.new.first_off_curve ≡ None }
+        ensures { self.new.last_off_curve ≡ None }
+        ensures { self.new.transform ≡ self.old.transform }
+        ensures { self.new.is_default_ts ≡ self.old.is_default_ts }
+    {
         match (self.first_off_curve, self.last_off_curve) {
             (Some(off1), Some(off2)) => {
                 self.last_off_curve = None;
@@ -376,7 +454,10 @@ pub struct Glyf<'a> {
 
 impl<'a> Glyf<'a> {
     /// The bytes of a glyph.
-    pub fn get(&self, glyph_id: u16) -> Option<&'a [u8]> {
+    pub fn get(&self, glyph_id: u16) -> Option<&'a [u8]>
+        ensures none { result ≡ None → specs.glyph_bytes self.now.data.now self.now.loca.data.now self.now.loca.long self.now.loca.len glyph_id ≡ None }
+        ensures some { (x : _) → result ≡ Some x → specs.glyph_bytes self.now.data.now self.now.loca.data.now self.now.loca.long self.now.loca.len glyph_id ≡ Some x.now }
+    {
         let (start, end) = self.loca.glyph_range(glyph_id)?;
         if end > self.data.len() {
             return None;
@@ -389,10 +470,26 @@ impl<'a> Glyf<'a> {
 
     /// The outline of a glyph, appended to `out`, and its bounding box. `None` if the glyph has no bytes, if a
     /// part of it can't be read, or if components nest 32 deep; `out` then keeps what was added before.
-    pub fn outline(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect> {
+    pub fn outline(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect>
+        ensures fails { specs.glyph_outline_of self.now.data.now self.now.loca.data.now self.now.loca.long self.now.loca.len glyph_id out.old ≡ None → result ≡ None }
+        ensures draws { (r : _) → result ≡ Some r → specs.glyph_outline_of self.now.data.now self.now.loca.data.now self.now.loca.long self.now.loca.len glyph_id out.old ≡ Some out.new }
+    {
         let mut b = Builder::new(Transform::identity(), RectF::new());
+        let mut budget = Budget { on: false, left: 0 };
         let data = self.get(glyph_id)?;
-        outline_impl(self, data, 0, &mut b, out)?
+        outline_impl(self, data, 0, &mut b, &mut budget, out)?
+    }
+
+    /// The same, drawing at most `units` points and components: `None` also when the glyph needs more. When it gives
+    /// an outline, that is the one `outline` gives, and it has at most four segments a unit.
+    pub fn outline_within(&self, glyph_id: u16, units: usize, out: &mut Vec<Segment>) -> Option<Rect>
+        ensures draws { (r : _) → result ≡ Some r → specs.glyph_outline_of self.now.data.now self.now.loca.data.now self.now.loca.long self.now.loca.len glyph_id out.old ≡ Some out.new }
+        ensures small { (r : _) → result ≡ Some r → length out.new ≤ length out.old + 4 * units }
+    {
+        let mut b = Builder::new(Transform::identity(), RectF::new());
+        let mut budget = Budget { on: true, left: units };
+        let data = self.get(glyph_id)?;
+        outline_impl(self, data, 0, &mut b, &mut budget, out)?
     }
 }
 
@@ -405,7 +502,9 @@ struct Component {
 }
 
 /// The F2Dot14 number at `p`.
-fn f2dot14(d: &[u8], p: usize) -> Option<F> {
+fn f2dot14(d: &[u8], p: usize) -> Option<F>
+    ensures { result ≡ specs.f2dot14 (specs.opt_signed16 (specs.be16 d.now p)) }
+{
     let v = i16_at(d, p)?;
     let q: F = 16384.0;
     Some(of16(v) / q)
@@ -414,6 +513,7 @@ fn f2dot14(d: &[u8], p: usize) -> Option<F> {
 /// The component at `p`, and where the next one starts.
 fn component(d: &[u8], p: usize) -> Option<(Component, usize)>
     ensures { (x : _) → result ≡ Some x → p < x.1 }
+    ensures { result ≡ specs.component_at d.now p (specs.be16 d.now p) (specs.be16 d.now (p + 2)) }
 {
     let flags = u16_at(d, p)?;
     let glyph_id = u16_at(d, p + 2)?;
@@ -450,7 +550,28 @@ fn component(d: &[u8], p: usize) -> Option<(Component, usize)>
 }
 
 /// The crate's `outline_impl`: a simple glyph's points, or each component in its own builder, one level deeper.
-fn outline_impl(glyf: &Glyf, data: &[u8], depth: u8, builder: &mut Builder, out: &mut Vec<Segment>) -> Option<Option<Rect>> {
+fn outline_impl(
+    glyf: &Glyf,
+    data: &[u8],
+    depth: u8,
+    builder: &mut Builder,
+    budget: &mut Budget,
+    out: &mut Vec<Segment>,
+) -> Option<Option<Rect>>
+    ensures fails {
+        budget.old.on ≡ false → result ≡ None → specs.glyph_outline glyf.now.data.now glyf.now.loca.data.now glyf.now.loca.long glyf.now.loca.len (32 - depth) builder.old.is_default_ts builder.old.transform
+            (builder.old.first_on_curve, builder.old.first_off_curve, builder.old.last_off_curve) data.now out.old ≡ None
+    }
+    ensures draws {
+        (r : _) → result ≡ Some r → specs.glyph_outline glyf.now.data.now glyf.now.loca.data.now glyf.now.loca.long glyf.now.loca.len (32 - depth) builder.old.is_default_ts builder.old.transform
+            (builder.old.first_on_curve, builder.old.first_off_curve, builder.old.last_off_curve) data.now out.old ≡ Some out.new
+    }
+    ensures { budget.new.on ≡ budget.old.on }
+    ensures { budget.new.left ≤ budget.old.left }
+    ensures grows {
+        budget.old.on ≡ true → (r : _) → result ≡ Some r → length out.new + 4 * budget.new.left ≤ length out.old + 4 * budget.old.left
+    }
+{
     if depth >= MAX_COMPONENTS {
         return None;
     }
@@ -460,6 +581,11 @@ fn outline_impl(glyf: &Glyf, data: &[u8], depth: u8, builder: &mut Builder, out:
             return None;
         }
         let tail = data.split_at(10).1;
+        // Each point is paid for before the flags are read, so that a glyph drawn many times costs its points each time.
+        let need = u16_or_0(tail, 2 * contours as usize - 2) as usize + 1;
+        if !budget.spend(need) {
+            return None;
+        }
         let points = simple_points(tail, contours as u16)?;
         let mut i = 0;
         while i < points.len() {
@@ -475,16 +601,21 @@ fn outline_impl(glyf: &Glyf, data: &[u8], depth: u8, builder: &mut Builder, out:
         // The crate's `CompositeGlyphIter`: it ends at the first component that can't be read, or after one whose
         // flags say that no more follow.
         let mut p = 0;
+        // How many components were read, which the proof needs.
+        let mut steps: usize = 0;
         while p < tail.len() {
             let (comp, next) = match component(tail, p) {
                 None => break,
                 Some(x) => x,
             };
+            if !budget.spend(1) {
+                return None;
+            }
             match glyf.get(comp.glyph_id) {
                 Some(glyph_data) => {
                     let transform = Transform::combine(builder.transform, comp.transform);
                     let mut b = Builder::new(transform, builder.bbox);
-                    outline_impl(glyf, glyph_data, depth + 1, &mut b, out)?;
+                    outline_impl(glyf, glyph_data, depth + 1, &mut b, budget, out)?;
                     builder.bbox = b.bbox;
                 }
                 None => {}
@@ -493,6 +624,7 @@ fn outline_impl(glyf: &Glyf, data: &[u8], depth: u8, builder: &mut Builder, out:
                 break;
             }
             p = next;
+            steps += 1;
         }
     }
     if builder.bbox.is_default() {

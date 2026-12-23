@@ -200,7 +200,14 @@ fn format2(d: &[u8], count: u32, code_point: u32) -> Option<u16> {
 
 /// Format 4, segment mapping to delta values: the crate's binary search over the segments.
 pub fn format4(d: &[u8], count: u32, code_point: u32) -> Option<u16>
-    ensures { (g : ℕ) → result ≡ Some g → (i : ℕ) × specs.in_segment d.now count code_point g i }
+    ensures sound { (g : ℕ) → result ≡ Some g → (i : ℕ) × specs.in_segment d.now count code_point g i }
+    ensures complete {
+        specs.segs_ordered d.now count → count ≤ 32767 → (i : ℕ) → specs.seg_holds d.now count code_point i →
+            result ≡ specs.seg_glyph d.now count i code_point
+    }
+    ensures absent {
+        specs.segs_ordered d.now count → ((i : ℕ) → specs.seg_holds d.now count code_point i → ⊥) → result ≡ None
+    }
 {
     if code_point > 65535 || count > 32767 {
         return None;
@@ -258,7 +265,15 @@ fn map4(d: &[u8], n: usize, index: usize, c: u16, start_value: u16) -> Option<u1
 
 /// Format 12, segmented coverage: the crate's binary search over the groups.
 pub fn format12(d: &[u8], count: u32, code_point: u32) -> Option<u16>
-    ensures { (g : ℕ) → result ≡ Some g → (j : ℕ) × specs.in_group d.now count code_point g j }
+    ensures sound { (g : ℕ) → result ≡ Some g → (j : ℕ) × specs.in_group d.now count code_point g j }
+    ensures complete {
+        specs.groups_ordered d.now count → (j : ℕ) → specs.group_holds d.now count code_point j →
+            result ≡ specs.group_result d.now j code_point
+    }
+    ensures absent {
+        specs.groups_ordered d.now count → ((j : ℕ) → specs.group_holds d.now count code_point j → ⊥) →
+            result ≡ None
+    }
 {
     let n = count as usize;
     let mut size = n;

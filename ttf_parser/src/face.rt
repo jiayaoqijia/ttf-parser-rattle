@@ -517,11 +517,37 @@ impl<'a> Face<'a> {
     }
 
     /// The outline of a glyph, from `glyf` or else from `CFF `, appended to `out`; and its bounding box.
-    pub fn outline_glyph(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect> {
+    pub fn outline_glyph(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect>
+        ensures glyf_fails { (g : _) → self.now.glyf ≡ Some g → specs.glyph_outline_of g.data.now g.loca.data.now g.loca.long g.loca.len glyph_id out.old ≡ None → result ≡ None }
+        ensures glyf_draws {
+            (g : _) → self.now.glyf ≡ Some g → (r : _) → result ≡ Some r → specs.glyph_outline_of g.data.now g.loca.data.now g.loca.long g.loca.len glyph_id out.old ≡ Some out.new
+        }
+    {
         match self.glyf {
             Some(g) => g.outline(glyph_id, out),
             None => match self.cff {
                 Some(c) => c.outline(glyph_id, out),
+                None => None,
+            },
+        }
+    }
+
+    /// The same, drawing at most `units`: a unit is a point or a component of a TrueType glyph, or an operator or
+    /// operand of a CFF charstring that runs. `None` also when the glyph needs more. Use it for fonts from strangers, where one small
+    /// glyph can take work that doubles with each level of composites or subroutines. When it gives an outline, that
+    /// is the one `outline_glyph` gives, and a TrueType one has at most four segments a unit.
+    pub fn outline_glyph_within(&self, glyph_id: u16, units: usize, out: &mut Vec<Segment>) -> Option<Rect>
+        ensures glyf_draws {
+            (g : _) → self.now.glyf ≡ Some g → (r : _) → result ≡ Some r → specs.glyph_outline_of g.data.now g.loca.data.now g.loca.long g.loca.len glyph_id out.old ≡ Some out.new
+        }
+        ensures glyf_small {
+            (g : _) → self.now.glyf ≡ Some g → (r : _) → result ≡ Some r → length out.new ≤ length out.old + 4 * units
+        }
+    {
+        match self.glyf {
+            Some(g) => g.outline_within(glyph_id, units, out),
+            None => match self.cff {
+                Some(c) => c.outline_within(glyph_id, units, out),
                 None => None,
             },
         }

@@ -32,9 +32,34 @@ outside.
   without a readable `hmtx`.
 - `cmap` format 4: a glyph that `format4` gives for a code point is `in_segment` for some segment: the code point lies
   between that segment's start and end, and the glyph is the one that its range offset, or else its delta, gives.
-  `map4` gives `seg_glyph` exactly.
+  `map4` gives `seg_glyph` exactly. When the segments are in order (`segs_ordered`: every end and start can be read,
+  each start is at most its end, and each segment ends before every later one starts), `format4` gives `seg_glyph` of
+  the segment that holds the code point, and `None` when none holds it.
 - `cmap` format 12: a glyph that `format12` gives is `in_group` for some group: the code point lies in the group, and
-  the glyph is its first glyph plus the distance from its first code point.
+  the glyph is its first glyph plus the distance from its first code point. When the groups are in order
+  (`groups_ordered`, likewise), it gives `group_result` of the group that holds the code point, and `None` when none
+  does.
+- TrueType outlines. `simple_points` gives `glyph_points` of [`Glyf`](ttf_parser/specs/Glyf.antt): the end point of
+  each contour, the instructions skipped, a first pass over the flags and their repeat counts for the sizes of the
+  coordinate arrays, then for each point its flag, its x and its y, each coordinate the running sum of a byte delta
+  (with its sign from the flag) or a signed word, or the same as before, wrapping at 16 bits, each array giving 0 past
+  its end, and whether the point ends its contour. It is `None` exactly when the bytes are cut short or a flag repeats
+  past the last point. `Builder::push_point` and `finish_contour` add the segments of `pen_push` and `pen_close` of
+  [`Contours`](ttf_parser/specs/Contours.antt): a contour starts at its first on-curve point, or halfway between its
+  first two off-curve ones; two off-curve points in a row imply the on-curve one halfway between them, as the crate's
+  `lerp(0.5)` computes it; each contour is closed back to its start; every point goes through the transform unless
+  that is the identity. `outline_impl`, `Glyf::outline` and the `glyf` case of `Face::outline_glyph` give the segments
+  of `glyph_outline` of [`Whole`](ttf_parser/specs/Whole.antt) after what the vector held: a simple glyph's contours,
+  or a composite's components (`component_at` of [`Composite`](ttf_parser/specs/Composite.antt): offsets as words or
+  bytes, a scale of one, two or four F2Dot14 numbers) drawn in turn, each as its own glyph from `loca` is drawn,
+  through `combine` of the parent's transform and its own, until one says no more follow. They give `None` exactly when
+  that is `None`: a glyph or part that can't be read, or nesting past 32. Every float is an IEEE 754 `f32`, and every
+  operation rounds as the standard says. The bounding box that they return is not proved.
+- The budget. `Glyf::outline_within` and the `glyf` case of `Face::outline_glyph_within`, whenever they give an
+  outline, give the segments of that same `glyph_outline_of`, and at most `4 * units` of them more than the vector
+  held. A simple glyph pays one unit for each of its points before its flags are read, and a composite one unit for
+  each component before its glyph is drawn; `Budget::spend` says exactly when it pays. That they give `None` only when
+  the budget runs out or `outline_glyph` gives `None` is not proved, and neither is anything about the CFF case.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
 `example`, `tests` and `bench`. None reads or writes out of bounds, or uses freed or uninitialised memory.
@@ -50,11 +75,13 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Do formats 4 and 12 find every mapping? | Only that what they find is right. That a binary search over sorted segments or groups finds each one is tested: every code point below 0x3000 and four ranges above, on 23 fonts |
-| Are the outlines right? | Tested. The flags, repeats and deltas of simple glyphs, the implied points between off-curve ones, composites and their transforms, and the CFF charstrings give the crate's segments, to the bit of each `f32`, for every glyph of the 23 fonts up to 3,000 |
+| What do formats 4 and 12 give for a table out of order? | Only that a glyph that they give is right. Which one they find, if several overlap, follows the crate's binary search and is tested |
+| Are the outlines right? | The TrueType ones are proved equal to the specs above, which were read from the OpenType specification; that they are the crate's is tested. The CFF charstrings and the bounding boxes are only tested. Both give the crate's segments, to the bit of each `f32`, for every glyph of the 23 fonts up to 3,000 |
 | Are the other `cmap` formats, `name`, `OS/2` and `kern` right? | Tested on the same fonts, and on 230 damaged copies of them |
 | Does a DICT parser ever stop early? | Each stops after as many operands as the DICT has bytes, which a DICT can't exceed; this isn't proved |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |
+| How long can one glyph take? | Nothing bounds `outline_glyph`: composites and subroutines can draw a glyph a number of times that doubles with each level, so a font of a few hundred bytes can make one glyph take seconds and gigabytes. `outline_glyph_within` bounds the TrueType segments by its budget, which is proved; its time, and the CFF case, are only measured ([README](README.md)) |
+| Does `outline_glyph_within` give the same CFF outline? | Tested on every glyph of the 253 test fonts that the quickstart writes, 825,249 of them, with a budget to spare: none differs from `outline_glyph` |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that. The recursion is at most 32 and 10 deep |
 
 ## What the proofs rest on
@@ -80,9 +107,3 @@ A program of yours that uses the library needs its own build, and gets its own p
 The [quickstart](README.md#quickstart) has the steps. Trust Bazel's exit status: `bazel build //...` ends with 0 only
 if every proof was accepted. If any axiom was used, Rattle prints it and lists it in `NAME.verdict.axioms`. There
 should be none.
-
-## What ending doesn't mean
-
-Every function ends, for every font, and that is proved. How long it takes isn't. Composite glyphs and CFF subroutines
-may use each other several times on each level, so the work for one glyph can double, or more, with each of the 32 or 10
-levels. See the limits in the [README](README.md).

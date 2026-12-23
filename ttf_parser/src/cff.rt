@@ -7,7 +7,7 @@
 use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
 use core::num::casts::FloatCast;
 
-use crate::outline::{F, Rect, RectF, Segment, of16, of32};
+use crate::outline::{Budget, F, Rect, RectF, Segment, of16, of32};
 
 /// The crate's limit on how deep subroutines and accents nest.
 pub const STACK_LIMIT: u8 = 10;
@@ -801,6 +801,18 @@ impl<'a> Table<'a> {
     /// The outline of a glyph, appended to `out`, and its bounding box; `None` if the charstring is missing, can't be
     /// interpreted, has no `endchar`, draws nothing, or its box does not fit `i16`.
     pub fn outline(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect> {
+        let mut budget = Budget { on: false, left: 0 };
+        self.outline_spending(glyph_id, &mut budget, out)
+    }
+
+    /// The same, running at most `units` operators and operands of charstrings, those of subroutines included: `None`
+    /// also when the glyph needs more.
+    pub fn outline_within(&self, glyph_id: u16, units: usize, out: &mut Vec<Segment>) -> Option<Rect> {
+        let mut budget = Budget { on: true, left: units };
+        self.outline_spending(glyph_id, &mut budget, out)
+    }
+
+    fn outline_spending(&self, glyph_id: u16, budget: &mut Budget, out: &mut Vec<Segment>) -> Option<Rect> {
         let data = self.char_strings.get(glyph_id as u32)?;
         let mut ctx = Context {
             has_width: false,
@@ -819,7 +831,7 @@ impl<'a> Table<'a> {
             is_first_move_to: true,
             bbox: RectF::new(),
         };
-        charstring(self, &mut ctx, data, 0, &mut m, out)?;
+        charstring(self, &mut ctx, data, 0, &mut m, budget, out)?;
         if !ctx.has_endchar {
             return None;
         }
@@ -1224,10 +1236,14 @@ fn charstring<'a>(
     data: &[u8],
     depth: u8,
     m: &mut Machine,
+    budget: &mut Budget,
     out: &mut Vec<Segment>,
 ) -> Option<()> {
     let mut s: usize = 0;
     while s < data.len() {
+        if !budget.spend(1) {
+            return None;
+        }
         let op = data[s];
         s += 1;
         if op == 0 || op == 2 || op == 9 || op == 13 || op == 15 || op == 16 || op == 17 {
@@ -1274,7 +1290,7 @@ fn charstring<'a>(
             };
             let index = subroutine(m.pop(), bias(subrs.len()))?;
             let sub = subrs.get(index)?;
-            charstring(table, ctx, sub, depth + 1, m, out)?;
+            charstring(table, ctx, sub, depth + 1, m, budget, out)?;
             if ctx.has_endchar && !ctx.has_seac {
                 if s < data.len() {
                     return None;
@@ -1306,11 +1322,11 @@ fn charstring<'a>(
                     return None;
                 }
                 let base_data = table.char_strings.get(base as u32)?;
-                charstring(table, ctx, base_data, depth + 1, m, out)?;
+                charstring(table, ctx, base_data, depth + 1, m, budget, out)?;
                 m.x = dx;
                 m.y = dy;
                 let accent_data = table.char_strings.get(accent as u32)?;
-                charstring(table, ctx, accent_data, depth + 1, m, out)?;
+                charstring(table, ctx, accent_data, depth + 1, m, budget, out)?;
             } else if m.len == 1 && !ctx.has_width {
                 ctx.has_width = true;
                 m.pop();

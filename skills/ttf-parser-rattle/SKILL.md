@@ -10,8 +10,9 @@ Reads TrueType and OpenType fonts and collections, with the names of the Rust cr
 its metrics, glyph indices from `cmap` (formats 0, 2, 4, 6, 10, 12 and 13), advances and side bearings from `hmtx`,
 outlines from `glyf` with composites or from CFF, the `name` records and `kern`. The whole library is `#![total]` and
 proved: every function ends and never panics, and no read leaves its data, for every byte string. The byte readers,
-`hmtx`'s rule and what `cmap` formats 4 and 12 return are proved exactly. The outlines, names and the other tables are
-tested against the crate `ttf-parser` 0.25.1, but have no contract that says what they read.
+`hmtx`'s rule, what `cmap` formats 4 and 12 return and the TrueType (`glyf`) outlines, composites included, are
+proved exactly. CFF outlines, bounding boxes, names and the other tables are tested against the crate `ttf-parser`
+0.25.1, but have no contract that says what they read.
 
 ## Set up
 
@@ -56,6 +57,11 @@ if let Some(kern) = face.kern {                  // subtables(), then glyphs_ker
   1, `vmtx` and glyph names.
 - A table that can't be read is left out, as in the crate; only `head`, `hhea` and `maxp` are required.
 - Composite glyphs nest at most 32 deep and CFF subroutines at most 10.
+- For fonts from strangers, call `face.outline_glyph_within(g, units, &mut out)` instead of `outline_glyph`. Nothing
+  bounds how often a composite or a subroutine draws a glyph, so a font of a few hundred bytes can make one glyph take
+  seconds and gigabytes. `outline_glyph_within` gives `None` once the glyph needs more than `units` points, components
+  or charstring operations, and otherwise the same outline; for a TrueType glyph that is proved, with at most
+  `4 * units` segments. 100,000 units is plenty for real glyphs.
 
 ## Prove with it
 
@@ -66,8 +72,8 @@ if let Some(kern) = face.kern {                  // subtables(), then glyphs_ker
 | `bytes::fits(d, p, n)` | true exactly when `p + n ≤ length d.now` |
 | `Face::glyph_hor_advance(g)` | with `face.hmtx ≡ Some h`, `hmtx_advance h.data.now h.metrics h.total g`; `None` without `hmtx` |
 | `face::Hmtx::advance(g)` | `hmtx_advance`: the glyph's own long metric, the last one past them, `None` past the glyphs |
-| `cmap::format4(d, count, c)` | a glyph `g` it gives has a segment `i` with `in_segment d count c g i` |
-| `cmap::format12(d, count, c)` | a glyph `g` it gives has a group `j` with `in_group d count c g j` |
+| `cmap::format4(d, count, c)` | a glyph `g` it gives has a segment `i` with `in_segment d count c g i`; with `segs_ordered d count` and `count ≤ 32767`, it is `seg_glyph d count i c` of the segment `i` that holds `c`, and `None` when none does |
+| `cmap::format12(d, count, c)` | a glyph `g` it gives has a group `j` with `in_group d count c g j`; with `groups_ordered d count`, it is `group_result d j c` of the group `j` that holds `c`, and `None` when none does |
 
 Theorems about the specs are in `Rattle.ttf_parser.specs.Lemmas`: `Metrics.advance-own` and
 `Metrics.advance-past-last` give the two cases of `hmtx_advance`. Put one in a rule set, as `example/proofs/Lib.antt`

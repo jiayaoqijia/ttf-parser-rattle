@@ -1,0 +1,133 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The points of a simple glyph, from its bytes, as the OpenType specification gives them: the flags, each with its
+-- repeat count, then the x and the y coordinates, each a delta from the one before, one byte or two by the flags.
+-- Each array is read up to its own end, and gives 0 past it, as the crate's readers do.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, eqb, false, leb, length, ltb, not, pos, true, ℕ, ℤ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.ttf_parser.types use glyf-GlyphPoint as GlyphPoint
+from Rattle.ttf_parser.specs.Bytes use at, be16, byte_at, or0, signed16
+
+-- The byte at `a` of an array that ends at `e`, and the place after it: 0, and no move, past the end.
+abbrev pub byte_below : List ℕ → ℕ → ℕ → ℕ
+byte_below d e a = cond (ltb a e) (at d a) 0
+
+abbrev pub step_below : ℕ → ℕ → ℕ
+step_below e a = cond (ltb a e) (a + 1) a
+
+-- A flag bit is set.
+abbrev pub has : ℕ → ℕ → Bool
+has f bit = not (eqb (bit_and f bit) 0)
+
+-- The next flag, from the place `a` in the flags, the repeats left `r` and the flag `f` before: a flag of its own when
+-- no repeat is left, with its repeat count after it when bit 3 is set; else the same flag again. The new place,
+-- repeats and flag.
+abbrev pub flag_next : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ
+flag_next d e a r f =
+  cond (eqb r 0)
+    (cond (has (byte_below d e a) 8)
+      (step_below e (step_below e a), byte_below d e (step_below e a), byte_below d e a)
+      (step_below e a, r, byte_below d e a))
+    (a, r - 1, f)
+
+-- The next coordinate, from the place `a` in its array and the coordinate before, `prev`: with `short`, one byte,
+-- added when `same` (the sign bit) is set and taken away when not; else, when `same` is set, the coordinate repeats,
+-- and when not, two bytes give a signed delta. Coordinates wrap at 16 bits. The new place and coordinate.
+abbrev pub coord_next : List ℕ → ℕ → Bool → Bool → ℕ → ℤ → ℕ × ℤ
+coord_next d e short same a prev =
+  cond short
+    (step_below e a, wrapped 16 (prev +ℤ cond same (pos (byte_below d e a)) (pos 0 -ℤ pos (byte_below d e a))))
+    (cond same (a, wrapped 16 (prev +ℤ pos 0))
+      (cond (ltb a e && leb 2 (e - a)) (a + 2, wrapped 16 (prev +ℤ signed16 (or0 (be16 d a))))
+        (a, wrapped 16 (prev +ℤ pos 0))))
+
+-- Whether a point ends its contour, from the contour `index` whose end comes next and the points `left` before it, in
+-- a glyph of `n` contours: the point ends it when none is left, and then the next contour's count begins. The answer,
+-- and the new index and points left.
+abbrev pub end_next : List ℕ → ℕ → ℕ → ℕ → Bool × ℕ × ℕ
+end_next d n index left =
+  cond (eqb left 0)
+    (true, cond (ltb index 65535) (index + 1) index,
+      cond (ltb index n) (or0 (be16 d (2 * index)) - or0 (be16 d (2 * index - 2)) - 1) left)
+    (false, index, left - 1)
+
+-- What the readers hold between two points: the contour index and the points left in it, the place, repeats and
+-- flag of the flags, and the place and last coordinate of the x and of the y coordinates.
+abbrev pub Readers : Type 0
+Readers = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℤ × ℕ × ℤ
+
+-- One point, from the readers, with the flags ending at `fe`, the x coordinates at `xe` and the y ones at `ye`: its
+-- flag, its x and y, whether bit 0 puts it on the curve, and whether it ends its contour. The point, and the readers
+-- after it.
+abbrev pub point_next : List ℕ → ℕ → ℕ → ℕ → ℕ → Readers → GlyphPoint × Readers
+point_next d n fe xe ye r =
+  let e : Bool × ℕ × ℕ = end_next d n r.0 r.1 in
+  let fl : ℕ × ℕ × ℕ = flag_next d fe r.2 r.3 r.4 in
+  let x : ℕ × ℤ = coord_next d xe (has fl.2 2) (has fl.2 16) r.5 r.6 in
+  let y : ℕ × ℤ = coord_next d ye (has fl.2 4) (has fl.2 32) r.7 r.8 in
+  (record { x = x.1; y = y.1; on_curve = has fl.2 1; last = e.0 }, (e.1, e.2, fl.0, fl.1, fl.2, x.0, x.1, y.0, y.1))
+
+-- The first `k` points, from the readers `r`, and the readers after them.
+abbrev pub points_run : List ℕ → ℕ → ℕ → ℕ → ℕ → Readers → ℕ → List GlyphPoint × Readers
+points_run d n fe xe ye r zero = ([], r)
+points_run d n fe xe ye r (suc k) =
+  let before : List GlyphPoint × Readers = points_run d n fe xe ye r k in
+  let p : GlyphPoint × Readers = point_next d n fe xe ye before.1 in
+  (before.0 ++ [ p.0 ], p.1)
+
+-- How many bytes the x and the y coordinates of `rep` points with flag `f` take.
+abbrev pub x_bytes : ℕ → ℕ → ℕ
+x_bytes f rep = cond (has f 2) rep (cond (has f 16) 0 (2 * rep))
+
+abbrev pub y_bytes : ℕ → ℕ → ℕ
+y_bytes f rep = cond (has f 4) rep (cond (has f 32) 0 (2 * rep))
+
+-- The size pass over the flags, `rest` being what reads the flags after this one: the place after the flags, and the
+-- bytes that the x and the y coordinates take, or nothing when a flag can't be read or repeats past the last point.
+abbrev pub Sizes : Type 0
+Sizes = ℕ × ℕ × ℕ
+
+abbrev pub sizes_after : (ℕ → ℕ → ℕ → ℕ → Option Sizes) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option Sizes
+sizes_after rest s f rep left xl yl = cond (ltb left rep) None (rest s (left - rep) (xl + x_bytes f rep) (yl + y_bytes f rep))
+
+abbrev pub sizes_repeat : (ℕ → ℕ → ℕ → ℕ → Option Sizes) → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ → Option Sizes
+sizes_repeat rest s f left xl yl None = None
+sizes_repeat rest s f left xl yl (Some r) = sizes_after rest (s + 1) f (r + 1) left xl yl
+
+abbrev pub sizes_flag : (ℕ → ℕ → ℕ → ℕ → Option Sizes) → List ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ → Option Sizes
+sizes_flag rest d s left xl yl None = None
+sizes_flag rest d s left xl yl (Some f) =
+  cond (has f 8) (sizes_repeat rest (s + 1) f left xl yl (byte_at d (s + 1))) (sizes_after rest (s + 1) f 1 left xl yl)
+
+-- The flags from place `s` for the `left` points still to come, with at most `fuel` flag bytes.
+abbrev pub sizes_run : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option Sizes
+sizes_run d zero s left xl yl = cond (eqb left 0) (Some (s, xl, yl)) None
+sizes_run d (suc fuel) s left xl yl =
+  cond (eqb left 0) (Some (s, xl, yl)) (sizes_flag (sizes_run d fuel) d s left xl yl (byte_at d s))
+
+-- The points of a simple glyph of `c` contours, from the bytes after its header: the end point of each contour,
+-- the instructions, which are skipped, then the flags and the coordinates. Nothing when there are no contours, the
+-- bytes are cut short, or the flags repeat past the last point. A glyph of one point has none, as in the crate.
+abbrev pub glyph_points_from : List ℕ → ℕ → ℕ → ℕ → Option Sizes → Option (List GlyphPoint)
+glyph_points_from d c total fa None = None
+glyph_points_from d c total fa (Some z) =
+  cond (ltb (length d) (z.0 + z.1 + z.2)) None
+    (Some (points_run d c z.0 (z.0 + z.1) (z.0 + z.1 + z.2)
+      (1, or0 (be16 d 0), fa, 0, 0, z.0, pos 0, z.0 + z.1, pos 0) total).0)
+
+abbrev pub glyph_points_ins : List ℕ → ℕ → ℕ → Option ℕ → Option (List GlyphPoint)
+glyph_points_ins d c total None = None
+glyph_points_ins d c total (Some ins) =
+  glyph_points_from d c total (2 * c + 2 + ins) (sizes_run d total (2 * c + 2 + ins) total 0 0)
+
+abbrev pub glyph_points : List ℕ → ℕ → Option (List GlyphPoint)
+glyph_points d c =
+  cond (eqb c 0 || ltb (length d) (2 * c)) None
+    (cond (eqb (or0 (be16 d (2 * c - 2))) 65535) None
+      (cond (eqb (or0 (be16 d (2 * c - 2))) 0) (Some [])
+        (glyph_points_ins d c (or0 (be16 d (2 * c - 2)) + 1) (be16 d (2 * c)))))

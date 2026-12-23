@@ -1,0 +1,39 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The outline of a composite glyph, when a part can't be drawn.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Whole ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ttf_parser.crate.needs use glyf-outline_impl-returns-in_err-outline_impl-clause-fails-goal
+from Rattle.ttf_parser.crate.proofs.Glyf use components-fail, outline-composite
+from Rattle.ttf_parser.specs use combine, glyph_outline, is_identity, pen_empty
+from RattleGenerated.Prelude use None, false, length, ◌-◌, ◌≡◌
+from std.Path use sym, ◌∙◌
+
+
+pub glyf-outline_impl-returns-in_err-outline_impl-clause-fails {𝓁} : glyf-outline_impl-returns-in_err-outline_impl-clause-fails-goal {𝓁}
+glyf-outline_impl-returns-in_err-outline_impl-clause-fails known off _ =
+  let x = known.in-Some.field-0 in
+  let gd = known.in-Some-get.field-0 in
+  let t = known.args.builder.old.transform in
+  let tail = known.split_at-tail-then-contours-lt0.result.1.now in
+  let out_p = known.loop-p.out in
+  let word = sym known.i16_at-contours.ensures.value ∙ known.in_ok-contours.is in
+  let step1 = outline-composite known.args.glyf.now.data.now known.args.glyf.now.loca.data.now known.args.glyf.now.loca.long known.args.glyf.now.loca.len (32 - known.args.depth) known.args.builder.old.is_default_ts t
+    (known.args.builder.old.first_on_curve, known.args.builder.old.first_off_curve, known.args.builder.old.last_off_curve)
+    known.args.data.now known.args.out.old known.in_ok-contours.field-0 (omega (known.if-depth-ge32.is)) word
+    known.if-contours-lt0.is (omega (known.if-len-lt10-then-contours-lt0.is, known.len-then-contours-lt0.ensures.value)) in
+  let off2 : known.borrow-spend-then-contours-lt0.new.on ≡ false =
+    grind only (off, known.spend-then-contours-lt0.ensures.value, known.loop-p.invariant.4) in
+  let rec = known.outline_impl.ensures.fails off2 known.in_err-outline_impl.is in
+  let rec2 : glyph_outline known.args.glyf.now.data.now known.args.glyf.now.loca.data.now known.args.glyf.now.loca.long known.args.glyf.now.loca.len (31 - known.args.depth) (is_identity (combine t x.0.transform)) (combine t x.0.transform)
+      pen_empty gd.now out_p ≡ None =
+    grind only (rec, known.new-b.ensures, known.combine-transform.ensures.value) in
+  let get = known.get.ensures.some gd known.in-Some-get.is in
+  let comp = sym known.component.ensures.unnamed-2 ∙ known.in-Some.is in
+  let fail = components-fail (glyph_outline known.args.glyf.now.data.now known.args.glyf.now.loca.data.now known.args.glyf.now.loca.long known.args.glyf.now.loca.len (31 - known.args.depth)) known.args.glyf.now.data.now known.args.glyf.now.loca.data.now known.args.glyf.now.loca.long known.args.glyf.now.loca.len t tail known.loop-p.p
+    (length tail - known.loop-p.steps) out_p x gd.now (omega (known.loop-p-test.is, known.len-then-contours-lt0-2.ensures.value))
+    (omega (known.loop-p-test.is, known.len-then-contours-lt0-2.ensures.value, known.loop-p.invariant.0)) comp get rec2 in
+  grind only (step1, known.loop-p.invariant.3, fail, known.split_at-tail-then-contours-lt0.ensures.rest)

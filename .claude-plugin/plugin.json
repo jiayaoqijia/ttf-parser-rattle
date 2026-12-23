@@ -1,7 +1,7 @@
 {
   "name": "ttf-parser-rattle",
   "version": "0.1.0",
-  "description": "Use ttf-parser-rattle, a TrueType and OpenType font reader for Rattle: every read proved inside the font, no panic and no endless loop for any bytes, the hmtx rule and the cmap format 4 and 12 lookups proved, and glyf and CFF outlines tested against the Rust crate ttf-parser.",
+  "description": "Use ttf-parser-rattle, a TrueType and OpenType font reader for Rattle: every read proved inside the font, no panic and no endless loop for any bytes, the hmtx rule, the cmap format 4 and 12 lookups and the glyf outlines proved, and CFF outlines tested against the Rust crate ttf-parser.",
   "author": {
     "name": "jiayaoqijia",
     "url": "https://github.com/jiayaoqijia"

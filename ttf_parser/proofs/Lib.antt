@@ -4,5 +4,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.ttf_parser.crate.proofs.Glyf use components-end, components-step, glyph-points-length, outline-step, pen-next, sizes-done, sizes-many, sizes-one, sizes-step
 
-pub ruleset default_tactic = (auto, with_elements, with_lists)
+from std.List use append-nil, append_assoc
+from native.List use lengths
+
+pub mod Glyf
+pub mod Points
+pub mod Whole
+
+pub ruleset default_tactic = (auto, with_elements, with_lists, components-end, glyph-points-length, components-step, outline-step, pen-next, sizes-done, sizes-many, sizes-one, sizes-step, append-nil, append_assoc)
