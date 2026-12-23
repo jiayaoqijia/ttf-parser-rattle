@@ -8,4 +8,12 @@ pub mod Bytes
 pub from Bytes use *
 pub mod Tables
 pub from Tables use *
+pub mod Glyf
+pub from Glyf use *
+pub mod Contours
+pub from Contours use *
+pub mod Composite
+pub from Composite use *
+pub mod Whole
+pub from Whole use *
 pub mod Lemmas

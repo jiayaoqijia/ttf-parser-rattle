@@ -1,0 +1,96 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The outline of a glyph: a simple glyph's contours, or a composite glyph's components in turn, each drawn as its
+-- glyph is, through the parent's transform after its own, at most 32 levels deep. Each spec gives the whole list of
+-- segments, `acc` being what was there before, or nothing when a part can't be read.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, drop, eqb, false, leb, length, ltb, take,
+    true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌||◌, ◌≡◌
+from Rattle.ttf_parser.specs.Bytes use be16, be32
+from Rattle.ttf_parser.specs.Composite use combine, component_at, identity, is_identity
+from Rattle.ttf_parser.specs.Contours use Pen, pen_empty, pen_upto
+from Rattle.ttf_parser.specs.Glyf use glyph_points
+from Rattle.ttf_parser.types use glyf-Component as Component, glyf-GlyphPoint as GlyphPoint, outline-Segment as Segment,
+    outline-Transform as Transform
+
+abbrev pub doubled : Option ℕ → Option ℕ
+doubled None = None
+doubled (Some n) = Some (2 * n)
+
+abbrev pub ordered : Option ℕ → Option ℕ → Option (ℕ × ℕ)
+ordered (Some s) (Some e) = cond (ltb s e) (Some (s, e)) None
+ordered s e = None
+
+-- Where glyph `g` lies in `glyf`, from `loca`: from its offset to the next one, if that isn't empty. The offsets are
+-- words or halved words, and `len` of them can be read.
+abbrev pub glyph_range : List ℕ → Bool → ℕ → ℕ → Option (ℕ × ℕ)
+glyph_range ld long len g =
+  cond (eqb g 65535 || leb len (g + 1)) None
+    (cond long (ordered (be32 ld (4 * g)) (be32 ld (4 * g + 4))) (ordered (doubled (be16 ld (2 * g))) (doubled (be16 ld (2 * g + 2)))))
+
+abbrev pub glyph_cut : List ℕ → Option (ℕ × ℕ) → Option (List ℕ)
+glyph_cut gd None = None
+glyph_cut gd (Some r) = cond (ltb (length gd) r.1) None (Some (drop r.0 (take r.1 gd)))
+
+-- The bytes of glyph `g`.
+abbrev pub glyph_bytes : List ℕ → List ℕ → Bool → ℕ → ℕ → Option (List ℕ)
+glyph_bytes gd ld long len g = glyph_cut gd (glyph_range ld long len g)
+
+-- How a glyph is drawn one level down: through `plain` or the transform, from a pen, after `acc`.
+abbrev pub Drawing : Type 0
+Drawing = Bool → Transform → Pen → List ℕ → List Segment → Option (List Segment)
+
+abbrev pub then_more : (List Segment → Option (List Segment)) → Bool → Option (List Segment) → Option (List Segment)
+then_more rest more None = None
+then_more rest more (Some acc) = cond more (rest acc) (Some acc)
+
+abbrev pub part : Drawing → Transform → Option (List ℕ) → List Segment → Option (List Segment)
+part inner t None acc = Some acc
+part inner t (Some bytes) acc = inner (is_identity t) t pen_empty bytes acc
+
+-- One component, if it can be read, then the rest when its flags say that more follow.
+abbrev pub component_step : Drawing → List ℕ → List ℕ → Bool → ℕ → Transform → List Segment →
+  (ℕ → List Segment → Option (List Segment)) → Option (Component × ℕ) → Option (List Segment)
+component_step inner gd ld long len t acc rest None = Some acc
+component_step inner gd ld long len t acc rest (Some x) =
+  then_more (rest x.1) x.0.more (part inner (combine t x.0.transform) (glyph_bytes gd ld long len x.0.glyph_id) acc)
+
+-- The components from `p`, for at most `fuel` more.
+abbrev pub components : Drawing → List ℕ → List ℕ → Bool → ℕ → Transform → List ℕ → ℕ → ℕ → List Segment → Option (List Segment)
+components inner gd ld long len t tail p zero acc = Some acc
+components inner gd ld long len t tail p (suc fuel) acc =
+  cond (ltb p (length tail))
+    (component_step inner gd ld long len t acc (λ next more. components inner gd ld long len t tail next fuel more)
+      (component_at tail p (be16 tail p) (be16 tail (p + 2))))
+    (Some acc)
+
+-- A simple glyph's contours after `acc`.
+abbrev pub simple_after : Bool → Transform → Pen → List Segment → Option (List GlyphPoint) → Option (List Segment)
+simple_after plain t pen acc None = None
+simple_after plain t pen acc (Some pts) = Some (acc ++ (pen_upto plain t pen pts (length pts)).1)
+
+-- A glyph whose number of contours is `c`, as a word.
+abbrev pub glyph_with : Drawing → List ℕ → List ℕ → Bool → ℕ → Bool → Transform → Pen → List ℕ → List Segment →
+  Option ℕ → Option (List Segment)
+glyph_with inner gd ld long len plain t pen bytes acc None = None
+glyph_with inner gd ld long len plain t pen bytes acc (Some c) =
+  cond (eqb c 0) (Some acc)
+    (cond (ltb (length bytes) 10) None
+      (cond (ltb c 32768) (simple_after plain t pen acc (glyph_points (drop 10 bytes) c))
+        (components inner gd ld long len t (drop 10 bytes) 0 (length (drop 10 bytes)) acc)))
+
+-- The outline of the glyph `data`, with `fuel` levels left.
+abbrev pub glyph_outline : List ℕ → List ℕ → Bool → ℕ → ℕ → Drawing
+glyph_outline gd ld long len zero plain t pen bytes acc = None
+glyph_outline gd ld long len (suc fuel) plain t pen bytes acc =
+  glyph_with (glyph_outline gd ld long len fuel) gd ld long len plain t pen bytes acc (be16 bytes 0)
+
+-- The outline of glyph `g`, from a fresh builder with no transform, after `acc`.
+abbrev pub outline_from : List ℕ → List ℕ → Bool → ℕ → List Segment → Option (List ℕ) → Option (List Segment)
+outline_from gd ld long len acc None = None
+outline_from gd ld long len acc (Some bytes) = glyph_outline gd ld long len 32 (is_identity identity) identity pen_empty bytes acc
+
+abbrev pub glyph_outline_of : List ℕ → List ℕ → Bool → ℕ → ℕ → List Segment → Option (List Segment)
+glyph_outline_of gd ld long len g acc = outline_from gd ld long len acc (glyph_bytes gd ld long len g)

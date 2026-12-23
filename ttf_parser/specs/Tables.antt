@@ -63,3 +63,35 @@ seg_glyph d n i c = seg_glyph_at d n i c (be16 d (16 + 6 * n + 2 * i)) (be16 d (
 abbrev pub in_segment : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 in_segment d n c g i =
   (i < n) × (seg_start d n i ≤ c) × (c ≤ seg_end d n i) × (seg_glyph d n i c ≡ Some g)
+
+-- The segments of a format 4 subtable in order: each one's end and start can be read, its start is at most its end,
+-- and it ends before every later one starts. So no two overlap, and at most one holds a code point.
+abbrev pub segs_ordered : List ℕ → ℕ → Type 0
+segs_ordered d n =
+  (i : ℕ) → i < n →
+    (be16 d (14 + 2 * i) ≡ Some (seg_end d n i)) × (be16 d (16 + 2 * n + 2 * i) ≡ Some (seg_start d n i))
+    × (seg_start d n i ≤ seg_end d n i) × ((j : ℕ) → i < j → j < n → seg_end d n i < seg_start d n j)
+
+-- Segment `i`, one of the first `n`, holds code point `c`.
+abbrev pub seg_holds : List ℕ → ℕ → ℕ → ℕ → Type 0
+seg_holds d n c i = (i < n) × (seg_start d n i ≤ c) × (c ≤ seg_end d n i)
+
+-- The groups of a format 12 subtable in order: each one's start, end and first glyph can be read, its start is at
+-- most its end, and it ends before every later one starts.
+abbrev pub groups_ordered : List ℕ → ℕ → Type 0
+groups_ordered d n =
+  (j : ℕ) → j < n →
+    (be32 d (16 + 12 * j) ≡ Some (group_start d j)) × (be32 d (20 + 12 * j) ≡ Some (group_end d j))
+    × (be32 d (24 + 12 * j) ≡ Some (group_glyph d j))
+    × (group_start d j ≤ group_end d j) × ((k : ℕ) → j < k → k < n → group_end d j < group_start d k)
+
+-- Group `j`, one of the first `n`, holds code point `c`.
+abbrev pub group_holds : List ℕ → ℕ → ℕ → ℕ → Type 0
+group_holds d n c j = (j < n) × (group_start d j ≤ c) × (c ≤ group_end d j)
+
+-- The glyph that group `j` gives `c`: its first glyph plus how far `c` is from its start, as the crate computes it in
+-- 32 bits, and nothing when that sum doesn't fit or the glyph doesn't fit 16 bits.
+abbrev pub group_result : List ℕ → ℕ → ℕ → Option ℕ
+group_result d j c =
+  cond (ltb 4294967295 (group_glyph d j + c)) None
+    (cond (ltb (group_glyph d j + c - group_start d j) 65536) (Some (group_glyph d j + c - group_start d j)) None)

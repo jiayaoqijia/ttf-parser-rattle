@@ -5,14 +5,15 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ttf_parser.crate.given use
     cff-charstring-given, cff-charstring-size-type, cff-decimal-given, cff-font_dict_private-given, cff-impl-Charset-a-sid_to_gid-given, cff-impl-Dict-a-next-given, cff-impl-Dict-a-read_operands-given, cff-impl-FdSelect-a-font_dict_index-given, cff-impl-Machine-alternating_curves-given, cff-impl-Machine-alternating_lines-given, cff-impl-Machine-rcurveline-given, cff-impl-Machine-rlinecurve-given, cff-impl-Machine-rlineto-given, cff-impl-Machine-rrcurveto-given, cff-impl-Machine-straight_curves-given, cff-local_subrs_offset-given, cff-parse_charset-given, cff-real-given, cff-skip_number-given, cff-top_dict-given, face-collect-given, cmap-format12-given, cmap-format13-given, cmap-format4-given, cmap-header-given, face-impl-Face-a-glyph_index-given, face-impl-RawFace-a-table-given, glyf-outline_impl-given, glyf-outline_impl-size-type, glyf-simple_points-given, kern-pairs-given
+from Rattle.ttf_parser.specs use group_holds, groups_ordered, components, glyph_outline, pen_upto, points_run, seg_holds, sizes_run, segs_ordered
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, length, pos, ℕ, ℤ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌<ℤ◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌
+    Bool, List, None, Option, Some, length, pos, true, ℕ, ℤ, ⊤, ◌++◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌<ℤ◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌
 
 abbrev pub cff-charstring-size {𝓁} : cff-charstring-size-type {𝓁}
-cff-charstring-size _ _ _ depth _ _ = 10 - depth
+cff-charstring-size _ _ _ depth _ _ _ = 10 - depth
 
 abbrev pub glyf-outline_impl-size {𝓁} : glyf-outline_impl-size-type {𝓁}
-glyf-outline_impl-size _ _ depth _ _ = 32 - depth
+glyf-outline_impl-size _ _ depth _ _ _ = 32 - depth
 
 abbrev pub cff-decimal {𝓁} : cff-decimal-given {𝓁, _}
 cff-decimal = record {
@@ -138,9 +139,16 @@ cff-charstring = record {
 
 abbrev pub glyf-simple_points {𝓁} : glyf-simple_points-given {𝓁, _}
 glyf-simple_points = record {
-  loop-left = λ now. now.flags_at ≤ 200000 × now.s ≤ length now.d.now + now.flags_at × now.left ≤ now.total × now.x_len ≤ 2 * (now.total - now.left) × now.y_len ≤ 2 * (now.total - now.left);
+  loop-left = λ now. now.flags_at ≤ 200000 × now.s ≤ length now.d.now + now.flags_at × now.left ≤ now.total × now.x_len ≤ 2 * (now.total - now.left) × now.y_len ≤ 2 * (now.total - now.left)
+    × now.left + now.steps ≤ now.total
+    × sizes_run now.d.now (now.total - now.steps) now.s now.left now.x_len now.y_len
+      ≡ sizes_run now.d.now now.total now.flags_at now.total 0 0;
   loop-left-measure = λ now. now.left;
-  loop-k = λ now. ⊤;
+  loop-k = λ now. now.k ≤ now.total × now.f.end ≡ now.x_at × now.xs.end ≡ now.y_at × now.ys.end ≡ now.y_end
+    × now.points ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).0
+    × now.ends.index ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.0 × now.ends.left ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.1
+    × now.f.at ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.2 × now.f.repeats ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.3 × now.f.flags ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.4
+    × now.xs.at ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.5 × now.xs.prev ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.6 × now.ys.at ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.7 × now.ys.prev ≡ (points_run now.d.now now.n now.x_at now.y_at now.y_end (1, now.first, now.flags_at, 0, 0, now.x_at, pos 0, now.y_at, pos 0) now.k).1.8;
   loop-k-measure = λ now. now.total - now.k;
 }
 
@@ -152,10 +160,21 @@ face-collect = record {
 
 abbrev pub glyf-outline_impl {𝓁} : glyf-outline_impl-given {𝓁, _}
 glyf-outline_impl = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.points - now.i;
-  loop-p = λ now. ⊤;
-  loop-p-measure = λ now. length now.tail - now.p;
+  loop-i = λ now. now.i ≤ length now.points
+    × now.builder.old.is_default_ts ≡ now.args.builder.old.is_default_ts
+    × now.builder.old.transform ≡ now.args.builder.old.transform
+    × now.out.old ≡ now.args.out.old ++ (pen_upto now.args.builder.old.is_default_ts now.args.builder.old.transform (now.args.builder.old.first_on_curve, now.args.builder.old.first_off_curve, now.args.builder.old.last_off_curve) now.points now.i).1
+    × (now.builder.old.first_on_curve, now.builder.old.first_off_curve, now.builder.old.last_off_curve) ≡ (pen_upto now.args.builder.old.is_default_ts now.args.builder.old.transform (now.args.builder.old.first_on_curve, now.args.builder.old.first_off_curve, now.args.builder.old.last_off_curve) now.points now.i).0
+    × length now.out.old ≤ length now.args.out.old + 4 * now.i;
+    loop-i-measure = λ now. length now.points - now.i;
+  loop-p = λ now. now.steps ≤ now.p
+    × now.builder.old.transform ≡ now.args.builder.old.transform
+    × now.builder.old.is_default_ts ≡ now.args.builder.old.is_default_ts
+    × components (glyph_outline now.glyf.now.data.now now.glyf.now.loca.data.now now.glyf.now.loca.long now.glyf.now.loca.len (31 - now.depth)) now.glyf.now.data.now now.glyf.now.loca.data.now now.glyf.now.loca.long now.glyf.now.loca.len now.args.builder.old.transform now.tail.now now.p (length now.tail.now - now.steps) now.out.old
+      ≡ components (glyph_outline now.glyf.now.data.now now.glyf.now.loca.data.now now.glyf.now.loca.long now.glyf.now.loca.len (31 - now.depth)) now.glyf.now.data.now now.glyf.now.loca.data.now now.glyf.now.loca.long now.glyf.now.loca.len now.args.builder.old.transform now.tail.now 0 (length now.tail.now) now.args.out.old
+    × now.budget.old.on ≡ now.args.budget.old.on × now.budget.old.left ≤ now.args.budget.old.left
+    × (now.args.budget.old.on ≡ true → length now.out.old + 4 * now.budget.old.left ≤ length now.args.out.old + 4 * now.args.budget.old.left);
+    loop-p-measure = λ now. length now.tail - now.p;
 }
 
 abbrev pub cmap-header {𝓁} : cmap-header-given {𝓁, _}
@@ -166,13 +185,17 @@ cmap-header = record {
 
 abbrev pub cmap-format4 {𝓁} : cmap-format4-given {𝓁, _}
 cmap-format4 = record {
-  loop-end = λ now. now.start ≤ now.end × now.end ≤ now.n × now.n ≤ 32767;
+  loop-end = λ now. now.start ≤ now.end × now.end ≤ now.n × now.n ≤ 32767 × now.n ≡ now.count
+    × now.c ≡ now.code_point
+    × (segs_ordered now.d.now now.n → (i : ℕ) → seg_holds now.d.now now.n now.c i → now.start ≤ i × i < now.end);
   loop-end-measure = λ now. now.end - now.start;
 }
 
 abbrev pub cmap-format12 {𝓁} : cmap-format12-given {𝓁, _}
 cmap-format12 = record {
-  loop-size = λ now. now.base + now.size ≤ now.n × 1 ≤ now.size × now.n < 4294967296;
+  loop-size = λ now. now.base + now.size ≤ now.n × 1 ≤ now.size × now.n < 4294967296 × now.n ≡ now.count
+    × (groups_ordered now.d.now now.n → (j : ℕ) → group_holds now.d.now now.n now.code_point j →
+        now.base ≤ j × j < now.base + now.size);
   loop-size-measure = λ now. now.size;
 }
 

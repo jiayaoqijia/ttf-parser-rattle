@@ -1,0 +1,26 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The step of the size pass over a simple glyph's flags.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Points ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ttf_parser.crate.needs use glyf-simple_points-loop-left-preserved-goal
+from RattleGenerated.Prelude use inl, inr, ◌-◌
+from Rattle.ttf_parser.crate.proofs.Glyf use sizes-many, sizes-one
+
+pub glyf-simple_points-loop-left-preserved {𝓁} : glyf-simple_points-loop-left-preserved-goal {𝓁}
+glyf-simple_points-loop-left-preserved known =
+  elim known.if-flags-ne0.branch [
+    inl way ↦
+      let step = sizes-many known.args.d.now (known.total.result - known.loop-left.steps) known.loop-left.s
+        known.loop-left.left known.loop-left.x_len known.loop-left.y_len known.in_ok-flags.field-0
+        way.in_ok-r.field-0 grind_qf grind_qf grind_qf grind_qf grind_qf in
+      grind_qf (step)
+  | inr way ↦
+      let step = sizes-one known.args.d.now (known.total.result - known.loop-left.steps) known.loop-left.s
+        known.loop-left.left known.loop-left.x_len known.loop-left.y_len known.in_ok-flags.field-0
+        grind_qf grind_qf grind_qf grind_qf in
+      grind_qf (step)
+  ]

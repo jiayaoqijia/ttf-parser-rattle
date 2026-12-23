@@ -48,22 +48,30 @@
 > **Proved**, for the whole library: whatever bytes it is given, `Face::parse` gives a face or an error, and no
 > function panics, reads outside its data, loops without end or recurses without bound. Composite glyphs nest at most
 > 32 deep and CFF subroutines at most 10, the crate's limits. Also proved: the byte readers give the big-endian value
-> at their offset; `glyph_hor_advance` follows `hmtx`'s rule for the last long metric; and every glyph that a `cmap`
-> subtable of format 4 or 12 gives comes from a segment or group that holds the code point, with that segment's delta
-> or range offset, or that group's start.
-> **Only tested:** that format 4 and 12 find every mapping that a sorted table has; outlines, both `glyf`, with its
-> flags, implied points and composites, and CFF; the other `cmap` formats, `name`, `OS/2` and `kern`. 23 fonts under
+> at their offset; `glyph_hor_advance` follows `hmtx`'s rule for the last long metric; and a `cmap` subtable of
+> format 4 or 12 gives exactly the glyph of its segment or group that holds the code point: every glyph that it gives
+> comes from one that holds it, and when the segments or groups are in order and don't overlap, it finds the one that
+> holds the code point, and gives nothing when none does. And a TrueType glyph's outline is the one that the
+> OpenType specification draws from its bytes: the points from the flags, with their repeats and their short and long
+> coordinate deltas; the contours, with an implied on-curve point halfway between two off-curve ones, each closed back
+> to its start; and a composite's components in turn, each through its parent's transform after its own. Every number
+> is an `f32`, rounded as IEEE 754 says. `outline_glyph_within` gives that same outline whenever it gives one, with
+> at most four segments for each unit of its budget.
+> **Only tested:** CFF outlines, the bounding box of every outline, the other `cmap` formats, `name`, `OS/2` and
+> `kern`. 23 fonts under
 > free licenses read the same as with the crate `ttf-parser` 0.25.1 in every one of 221,442 facts, and so
 > do the 230 damaged copies of them. 1,000,000 more damaged fonts gave no panic and no endless loop.
 > **Missing:** variable fonts, CFF2, GPOS and GSUB, bitmap and color glyphs, and the [rest of the
 > list](#what-is-missing).
-> **Limits:** a small font can still ask for an enormous amount of work. Every call ends, but a composite glyph may use
-> another one twice, that one a third one twice, and so on, so the time and the memory double with each level: a font of
-> 932 bytes with 20 levels took 0.4 s and 150 MB for one glyph, and 32 levels would take about half an hour and 600 GB.
-> CFF subroutines that call each other do the same. So for fonts from strangers, run `outline_glyph` with a limit on time
-> and memory from outside; a function with a limit of its own is being made. Composites nest at most 32 deep and CFF
-> subroutines at most 10. On TrueType fonts it
-> is 1.3 to 1.8 times slower than the crate, and on a CFF font a little faster.
+> **Limits:** composites at most 32 deep and CFF subroutines at most 10, as in the crate, but nothing in
+> `outline_glyph` bounds how often a glyph is drawn. A small font can make one glyph take time and memory that double with
+> each level: a 932-byte font whose glyphs each draw the next one twice, 20 levels deep, gives 5,242,880 segments in
+> 0.4 s and about 150 MB, and at 32 levels it would be 4,096 times that. With an empty glyph at the bottom it draws
+> nothing and still takes 49 ms at 20 levels; a 420-byte CFF font whose subroutines each call the next one 6 times
+> takes 128 ms. For fonts from strangers, use `outline_glyph_within(g, units, &mut out)`, which gives `None` once the
+> glyph needs more than `units` points, components or charstring operations: with 100,000 units none of these fonts
+> took more than 10 ms. On TrueType fonts it is 1.3 to 1.8 times slower than the crate, and on a CFF font a little
+> faster.
 
 A font file is a directory of tables, each found by a tag, an offset and a length. `cmap` maps code points to glyphs,
 `hmtx` gives each glyph its advance, `glyf` and `loca`, or `CFF `, give its outline, and `name` and `OS/2` say what the
@@ -98,8 +106,9 @@ glyph past the last long metric, with a contract of its own that a theorem of
 | `u16_at`, `i16_at`, `u32_at` give the big-endian value, or `None` past the end | **Proved** |
 | `glyph_hor_advance` follows `hmtx`'s rule for the last long metric | **Proved** |
 | A glyph from `cmap` format 4 or 12 comes from a segment or group that holds the code point | **Proved** |
-| Format 4 and 12 find every mapping of a sorted table | **Tested** |
-| Outlines of `glyf` (flags, implied points, composites) and CFF | **Tested**: 55,974 outlines of 23 fonts the same as the crate's, to the bit |
+| In a table in order, format 4 and 12 give the glyph of the one segment or group that holds the code point, and nothing when none does | **Proved** |
+| A `glyf` outline is the specification's: points, contours with implied points, composites through their transforms | **Proved** |
+| CFF outlines, and every outline's bounding box | **Tested**: 55,974 outlines of 23 fonts the same as the crate's, to the bit |
 | Names, metrics, `OS/2` and kerning | **Tested**: the same as the crate's on 23 fonts and 230 damaged copies |
 | Speed | **Measured**: see [Benchmarks](#benchmarks) |
 
@@ -185,9 +194,12 @@ in_segment d n c g i =
   (i < n) × (seg_start d n i ≤ c) × (c ≤ seg_end d n i) × (seg_glyph d n i c ≡ Some g)
 ```
 
-`format4` in [`ttf_parser/src/cmap.rt`](ttf_parser/src/cmap.rt) finds the segment by the crate's binary search, and
-its contract says that a glyph that it gives is `in_segment` for some segment. `format12` says the same with the
-groups of format 12.
+`format4` in [`ttf_parser/src/cmap.rt`](ttf_parser/src/cmap.rt) finds the segment by the crate's binary search. Its
+contract says three things: a glyph that it gives is `in_segment` for some segment; and when the segments are in order,
+which `segs_ordered` states (every field can be read, each start is at most its end, and each segment ends before
+the next one starts), it gives `seg_glyph` of the segment that holds the code point, and `None` when none holds it.
+`format12` says the same with the groups of format 12 and `groups_ordered`. The order is not checked by the crate,
+and the contract doesn't need it for the first part: whatever the table, a glyph that comes out is right.
 
 ```mermaid
 flowchart LR
@@ -213,8 +225,12 @@ slice that it is given, for every input. On top of that:
 |:--|:--|:--|
 | Bytes | `u8_at`, `u16_at`, `i16_at`, `u32_at`, `fits`, `u16_or0`, `i16_or0` | the big-endian value at the offset, `None` (or 0) when it doesn't fit; `fits` exactly when the bytes are there |
 | Metrics | `Hmtx::advance`, `Face::glyph_hor_advance` | `hmtx_advance`: a glyph's own long metric, the last one for a glyph past them, `None` past the glyphs or without `hmtx` |
-| `cmap` format 4 | `format4`, `map4` | a glyph that `format4` gives is `in_segment`; `map4` gives `seg_glyph` exactly |
-| `cmap` format 12 | `format12` | a glyph that it gives is `in_group`: the group's start plus the distance from its first code point |
+| `cmap` format 4 | `format4`, `map4` | a glyph that `format4` gives is `in_segment`; with `segs_ordered`, it is `seg_glyph` of the segment that holds the code point, or `None` when none does; `map4` gives `seg_glyph` exactly |
+| `cmap` format 12 | `format12` | a glyph that it gives is `in_group`; with `groups_ordered`, it is `group_result` of the group that holds the code point (its first glyph plus the distance from its start), or `None` when none does |
+| `glyf` points | `simple_points`, with `Ends`, `Flags`, `Coords` | `glyph_points`: the contour ends, the flags with their repeats from a first pass over their sizes, then each coordinate a running sum of byte or word deltas, wrapping at 16 bits, each array giving 0 past its end; `None` exactly when the bytes are cut short or a flag repeats past the last point |
+| `glyf` contours | `Builder::push_point`, `finish_contour`, `half`, `Transform::apply` | `pen_push`, `pen_close`: the segments that each point adds, with the implied midpoint `lerp(0.5)` between two off-curve points and each contour closed back to its first on-curve point, through the transform unless it is the identity |
+| Composites | `component`, `Transform::combine`, `Loca::glyph_range`, `Glyf::get`, `outline_impl`, `Glyf::outline`, `Face::outline_glyph` | `glyph_outline`: a simple glyph's contours, or each `component_at` drawn in turn as its glyph `glyph_bytes` is, through `combine` of the parent's transform and its own, until one says no more follow; `None` exactly when a glyph or a part of one can't be read or the nesting passes 32; the segments go after what `out` held |
+| Budget | `Budget::spend`, `Glyf::outline_within`, `Face::outline_glyph_within` | for TrueType, an outline that it gives is `glyph_outline_of`, the same as `outline_glyph`'s, and has at most `4 * units` segments; a point costs a unit before the glyph's flags are read, and so does a component before its glyph is drawn |
 | Recursion | `glyf::outline_impl`, `cff::charstring` | composites at most 32 deep, subroutines and `seac` at most 10, by their sizes in `Invariants.antt` |
 
 Every program that Bazel builds here, which are the example, the tests and the benchmark, is proved to have no
@@ -222,11 +238,14 @@ undefined behaviour. [SOUNDNESS.md](SOUNDNESS.md) says exactly what that covers.
 
 ### What is only tested
 
-Everything that a contract above doesn't say: that format 4 and 12 find every mapping when the segments or groups are
-sorted, the other `cmap` formats, the points of a simple glyph (its flags, repeats, coordinates and the implied
-on-curve points between two off-curve ones), composites and their transforms, the CFF DICTs, charsets, FDSelect and
+Everything that a contract above doesn't say: that `outline_glyph_within` gives the same CFF outline as
+`outline_glyph` (tested on every glyph of the fonts below, 825,249 of 253 fonts, with none different) and how long it
+takes for a budget, what format 4 and 12 give for a table out of order, the other `cmap`
+formats, the bounding box of an outline, the CFF DICTs, charsets, FDSelect and
 Type 2 charstrings, the `name` records, `OS/2` and `kern`. The DICT parsers also stop after as many steps as the DICT
-has bytes, which no font reaches. All of that is tested only, by the comparison and the damaged fonts below.
+has bytes, which no font reaches. All of that is tested only, by the comparison and the damaged fonts below. The specs
+of the `glyf` outlines are definitions read from the OpenType specification, and only that comparison checks them
+against the crate.
 
 ### For other proofs
 
@@ -247,12 +266,19 @@ Lines, without comments and blank ones:
 
 | Part | Code | Contracts | Specification | Proofs |
 |:--|--:|--:|--:|--:|
-| `ttf_parser` | 2,943 | 27 | 75 | 171 |
+| `ttf_parser` | 3,035 | 143 | 381 | 343 |
 
 Every goal of totality fell to the default tactic once each loop had its invariant and measure. Most invariants are
 bounds: a position that stays inside the data, a count of arguments at most 48. Loops over untrusted counts take a
 measure of the bytes left, and positions add with `saturating_add`, so that no sum can overflow. The recursive
-outline functions take their depth as their size. The functional contracts of `hmtx` and `cmap` needed no lemma.
+outline functions take their depth as their size. The functional contracts of `hmtx` and `cmap` needed no lemma, only
+stronger loop invariants. The outlines needed specs that run step by step as the code does: the size pass over the
+flags with fuel and a count of the flags read, the points by their index, the components with fuel and a count of the
+components read, and the outline by its depth. A few lemmas unfold one step of each, and two answers by hand join
+the steps of a size pass and the outline of a part that can't be drawn. The floats needed nothing: each spec uses the
+same IEEE 754 operations in the same order as the code. The budget of `outline_glyph_within` needed one more
+bound in each loop's invariant, that the segments so far are at most four for each unit spent, and a lemma that a
+simple glyph has at most as many points as its last contour's end plus one.
 
 ## Design
 
@@ -283,6 +309,7 @@ is no face. Each query then reads from those slices. An outline goes into a `Vec
 | `glyph_index(char)` | The glyph of a code point, by the Unicode `cmap` subtable |
 | `glyph_hor_advance(g)`, `glyph_hor_side_bearing(g)` | From `hmtx` |
 | `outline_glyph(g, &mut Vec<Segment>)` | The outline and its bounding box, from `glyf` or CFF |
+| `outline_glyph_within(g, units, &mut Vec<Segment>)` | The same, or `None` when it would take more than `units` points, components or charstring operations; for fonts from strangers |
 | `names()` | The `name` records: `len`, `get(i)`, each with its platform, encoding, language, name id and bytes |
 | `kern` | The `kern` table: `subtables()`, each with `horizontal`, `has_cross_stream` and `glyphs_kerning(left, right)` |
 | `RawFace::parse`, `table(tag)` | The directory alone, and any table's bytes |
@@ -293,7 +320,7 @@ is no face. Each query then reads from those slices. An outline goes into a `Vec
 - GPOS, GSUB, GDEF and the other layout tables, beyond `kern`.
 - Bitmap and color glyphs: `CBDT`, `sbix`, `COLR`, `SVG `, `EBDT`.
 - `cmap` format 14 lookups, Apple's `kern` format 1 and the AAT tables, `vhea` and `vmtx`, `post` and glyph names.
-- Proofs that format 4 and 12 find every mapping, and of the outline points' values.
+- Proofs of the CFF outlines and of the bounding boxes.
 
 ### How it differs
 
@@ -395,14 +422,20 @@ endless loop, in under a minute:
 
 ### Planted bugs
 
-14 bugs were planted in `ttf_parser` by [evidence/planted-bugs.sh](evidence/planted-bugs.sh), one build each, with
+32 bugs were planted in `ttf_parser` by [evidence/planted-bugs.sh](evidence/planted-bugs.sh), one build each, with
 at least one in every main function: `Face::parse` (a table one byte short, a DICT read one byte on), `glyph_index`
-(format 4's segment test, `map4`'s delta, format 12's glyph), `outline_glyph` (a 49th CFF argument, composites and
-subroutines one level deeper than the limit), `glyph_hor_advance` (the side bearing read for the advance, and the last
-metric read half a metric early), `names` and the kerning's pair search. The build refused 13, each with an open goal:
-a contract's `returns`, a bound, an overflow, a loop's measure or a recursive call that doesn't get smaller. One of
-them reads `d[d.len()]`, which always fails, and the build refuses it. The last one is a harmless twin, the same code
-spelled another way, and the build accepted it. Each bug and its refusal is in
+(format 4's segment test, `map4`'s delta, format 12's glyph; and four in the searches of formats 4 and 12: a segment
+skipped, a search that gives up early, a group search that moves the wrong way or keeps the wrong half),
+`outline_glyph` (a 49th CFF argument, composites and subroutines one level deeper than the limit; a short delta with
+the wrong sign, a flag repeated once more, the implied point a quarter of the way, a contour closed with a line, the
+last point left out, a byte delta counted as two, components that stop where more follow, a parent's offset added
+twice, byte offsets read unsigned, short `loca` offsets not doubled), `glyph_hor_advance` (the side bearing read for
+the advance, and the last metric read half a metric early), `names` and the kerning's pair search, and `outline_glyph_within` (a budget that pays a unit more than it has, a
+simple glyph charged a point too few, a budget that starts a unit larger). The build refused
+30. 29 of those show an open goal: a contract's `returns`, a bound, an overflow, a loop's invariant or measure, or a
+recursive call that doesn't get smaller. In the other one, a byte delta counted as two, a hand answer of the size pass
+fails, which isn't counted. One of them reads `d[d.len()]`, which always fails, and the build refuses it. The last two
+are harmless twins, the same code spelled another way, and the build accepted them. Each bug and its refusal is in
 [evidence/planted-bugs.tsv](evidence/planted-bugs.tsv).
 
 ## Benchmarks
@@ -431,9 +464,9 @@ segments, where the crate walks the flags and coordinates at once. `bazel-bin/be
 ### Is the whole parser proved?
 
 What is proved for all of it is that it is safe on any bytes: it ends, never panics, and reads nothing outside the
-font. What it reads is proved for the byte readers, `hmtx` and the `cmap` formats 4 and 12, and tested for the rest.
-A font that makes it return a wrong outline without breaking safety is possible in principle, and only the tests speak
-against it.
+font. What it reads is proved for the byte readers, `hmtx`, the `cmap` formats 4 and 12 and the TrueType outlines, and
+tested for the rest. A font that makes it return a wrong CFF outline or name without breaking safety is possible in
+principle, and only the tests speak against it.
 
 ### Is it ready for production?
 
@@ -445,7 +478,10 @@ Not directly. Rattle builds Rattle programs. A Rust program can keep using `ttf-
 
 ### How much memory does it need?
 
-The font, which it keeps as given, and the points of the glyph that it is reading. `Face` itself is a few hundred bytes.
+The font, which it keeps as given, and the points and segments of the glyph that it is reading. `Face` itself is a
+few hundred bytes. A glyph's segments can be many more than the font's bytes, since composites and subroutines can
+draw a glyph many times: `outline_glyph_within` bounds them by its budget, and for TrueType fonts the bound is
+proved.
 
 ### Why is there no CI badge?
 

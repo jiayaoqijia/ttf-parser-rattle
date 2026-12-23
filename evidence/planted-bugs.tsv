@@ -13,3 +13,21 @@ the pair search looks one past the middle	kern pairs (glyphs_kerning)	refused	ye
 the DICT search runs one byte past the end	cff::Dict::next (Face::parse)	refused	yes	open goal skip_number-p-requires of Dict::next: p ≤ length
 always an error: map4 reads past the segments	cmap::map4	refused	yes	open goal in_bounds-d of map4: len < len, false for every input; the build must refuse it
 harmless twin: simple_points tests n < 1	glyf::simple_points	accepted	no	the twin: the same code written otherwise, which must be accepted
+format 4 skips the segment after the middle	cmap::format4	refused	yes	open goal loop-end-preserved of format4: the invariant that the segment holding the code point lies between start and end
+format 12 moves on only past a start below the code point	cmap::format12	refused	yes	open goal loop-size-preserved of format12: the invariant that the group holding the code point lies in the range
+format 4 gives up at the first segment that starts above	cmap::format4	refused	yes	open goal returns-then-start_value-c-clause-complete of format4
+format 12 keeps the smaller half	cmap::format12	refused	yes	open goal loop-size-preserved of format12
+a short coordinate is taken away when its sign bit says add	glyf::Coords::next	refused	yes	open goal returns of Coords::next: result ≡ coord_next
+a repeated flag comes once more than its count	glyf::Flags::next	refused	yes	open goal returns of Flags::next: new repeats ≡ flag_next
+the implied point is a quarter of the way	glyf::half	refused	yes	open goal returns of half: result ≡ half, over the f32 operations
+a contour that ends off the curve closes with a line	glyf::Builder::finish_contour	refused	yes	open goal returns of finish_contour: out ≡ out ++ pen_close
+the outline leaves out the last point	glyf::outline_impl	refused	yes	open goals draws of outline_impl: result Some → glyph_outline ≡ Some out
+the size pass counts a byte flag's x as two bytes	glyf::simple_points	refused	no	grind_qf fails in the hand answer of the size pass (proofs/Points.antt), not an open goal
+the components stop where their flags say more follow	glyf::outline_impl	refused	yes	open goals loop-p-preserved and draws of outline_impl
+combine adds the parent's x offset twice	Transform::combine	refused	yes	open goal returns of combine: result ≡ combine
+byte offsets of a component are read unsigned	glyf::component	refused	yes	open goal returns of component: result ≡ component_at
+short loca offsets are not doubled	glyf::Loca::glyph_range	refused	yes	open goal returns of glyph_range: result ≡ glyph_range
+spend lets a budget pay one unit more than it has	Budget::spend	refused	yes	open goal overflow of spend: self.left + 1 and self.left - n
+a simple glyph is charged one point too few	glyf::outline_impl	refused	yes	open goal returns of outline_impl, clause grows: at most four segments a unit
+outline_within starts with one unit more	Glyf::outline_within	refused	yes	open goal returns of outline_within, clause small: at most 4 * units segments
+harmless twin: spend tests on == false	Budget::spend	accepted	no	the same code spelled another way

@@ -1,0 +1,102 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A component of a composite glyph, as the OpenType specification lays it out: its flags and glyph, then two
+-- offsets, as words when flag 0 is set and as bytes when not (read only when flag 1 says that they are offsets),
+-- then a scale: four F2Dot14 numbers for a 2 by 2 matrix (flag 7), two for x and y (flag 6), or one for both
+-- (flag 3). And the transforms that place it: the parent's, after its own.
+
+from RattleGenerated.Prelude use Bool, None, Option, Some, List, bit_and, cond, eqb, false, ltb, not, pos, true, ℕ, ℤ,
+    ◌&&◌, ◌+◌, ◌-ℤ◌, ◌≡◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary32, fin
+from Rattle.ttf_parser.specs.Bytes use be16, byte_at, opt_signed16
+from Rattle.ttf_parser.specs.Contours use float16
+from Rattle.ttf_parser.types use glyf-Component as Component, outline-Transform as Transform
+
+abbrev pub float_one : Float
+float_one = fin false 1 (pos 0)
+
+abbrev pub float_zero : Float
+float_zero = fin false 0 (pos 0)
+
+abbrev pub identity : Transform
+identity = record { a = float_one; b = float_zero; c = float_zero; d = float_one; e = float_zero; f = float_zero }
+
+-- `t1` after `t2`.
+abbrev pub combine : Transform → Transform → Transform
+combine t1 t2 = record {
+  a = add binary32 (mul binary32 t1.a t2.a) (mul binary32 t1.c t2.b);
+  b = add binary32 (mul binary32 t1.b t2.a) (mul binary32 t1.d t2.b);
+  c = add binary32 (mul binary32 t1.a t2.c) (mul binary32 t1.c t2.d);
+  d = add binary32 (mul binary32 t1.b t2.c) (mul binary32 t1.d t2.d);
+  e = add binary32 (add binary32 (mul binary32 t1.a t2.e) (mul binary32 t1.c t2.f)) t1.e;
+  f = add binary32 (add binary32 (mul binary32 t1.b t2.e) (mul binary32 t1.d t2.f)) t1.f;
+}
+
+abbrev pub is_identity : Transform → Bool
+is_identity t = eq t.a float_one && eq t.b float_zero && eq t.c float_zero && eq t.d float_one && eq t.e float_zero
+  && eq t.f float_zero
+
+abbrev pub flag : ℕ → ℕ → Bool
+flag f bit = not (eqb (bit_and f bit) 0)
+
+abbrev pub signed8 : ℕ → ℤ
+signed8 n = cond (ltb n 128) (pos n) (pos n -ℤ pos 256)
+
+-- An F2Dot14 number.
+abbrev pub f2dot14 : Option ℤ → Option Float
+f2dot14 None = None
+f2dot14 (Some v) = Some (div binary32 (float16 v) (fin false 1 (pos 14)))
+
+abbrev pub words : Option ℤ → Option ℤ → ℕ → Option (Float × Float × ℕ)
+words (Some x) (Some y) s = Some (float16 x, float16 y, s + 4)
+words x y s = None
+
+abbrev pub bytes : Option ℕ → Option ℕ → ℕ → Option (Float × Float × ℕ)
+bytes (Some x) (Some y) s = Some (float16 (signed8 x), float16 (signed8 y), s + 2)
+bytes x y s = None
+
+-- The offsets from `s`, and the place after them.
+abbrev pub offsets : List ℕ → ℕ → ℕ → Option (Float × Float × ℕ)
+offsets d fl s =
+  cond (flag fl 2)
+    (cond (flag fl 1) (words (opt_signed16 (be16 d s)) (opt_signed16 (be16 d (s + 2))) s)
+      (bytes (byte_at d s) (byte_at d (s + 1)) s))
+    (Some (float_zero, float_zero, s))
+
+abbrev pub scale4 : Option Float → Option Float → Option Float → Option Float → ℕ → Option (Float × Float × Float × Float × ℕ)
+scale4 (Some a) (Some b) (Some c) (Some dd) s = Some (a, b, c, dd, s + 8)
+scale4 a b c dd s = None
+
+abbrev pub scale2 : Option Float → Option Float → ℕ → Option (Float × Float × Float × Float × ℕ)
+scale2 (Some a) (Some dd) s = Some (a, float_zero, float_zero, dd, s + 4)
+scale2 a dd s = None
+
+abbrev pub scale1 : Option Float → ℕ → Option (Float × Float × Float × Float × ℕ)
+scale1 (Some a) s = Some (a, float_zero, float_zero, a, s + 2)
+scale1 a s = None
+
+-- The scale from `s`, and the place after it.
+abbrev pub scale : List ℕ → ℕ → ℕ → Option (Float × Float × Float × Float × ℕ)
+scale d fl s =
+  cond (flag fl 128)
+    (scale4 (f2dot14 (opt_signed16 (be16 d s))) (f2dot14 (opt_signed16 (be16 d (s + 2))))
+      (f2dot14 (opt_signed16 (be16 d (s + 4)))) (f2dot14 (opt_signed16 (be16 d (s + 6)))) s)
+    (cond (flag fl 64) (scale2 (f2dot14 (opt_signed16 (be16 d s))) (f2dot14 (opt_signed16 (be16 d (s + 2)))) s)
+      (cond (flag fl 8) (scale1 (f2dot14 (opt_signed16 (be16 d s))) s) (Some (float_one, float_zero, float_zero, float_one, s))))
+
+abbrev pub component_with : ℕ → ℕ → Float → Float → Option (Float × Float × Float × Float × ℕ) → Option (Component × ℕ)
+component_with fl gid e f None = None
+component_with fl gid e f (Some m) =
+  Some (record { glyph_id = gid; transform = record { a = m.0; b = m.1; c = m.2; d = m.3; e = e; f = f }; more = flag fl 32 }, m.4)
+
+abbrev pub component_after : List ℕ → ℕ → ℕ → Option (Float × Float × ℕ) → Option (Component × ℕ)
+component_after d fl gid None = None
+component_after d fl gid (Some o) = component_with fl gid o.0 o.1 (scale d fl o.2)
+
+-- The component at `p`, and where the next one starts.
+abbrev pub component_at : List ℕ → ℕ → Option ℕ → Option ℕ → Option (Component × ℕ)
+component_at d p (Some fl) (Some gid) = component_after d fl gid (offsets d fl (p + 4))
+component_at d p fl gid = None

@@ -1,0 +1,113 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The two steps of the size pass over a simple glyph's flags.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, drop, eqb, false, length, ltb, pos, true, ℕ, ℤ, ◌<ℤ◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.ttf_parser.specs use Sizes, byte_at, has, sizes_flag, sizes_run, x_bytes, y_bytes
+from std.Path use ap, refl
+from native.List use get_elem?, lengths
+from Rattle.ttf_parser.specs use Drawing, Pen, Readers, be16, glyph_points, glyph_points_from, glyph_points_ins, or0, points_run, combine, glyph_bytes, is_identity, opt_signed16, pen_empty, component_at, component_step, components, glyph_outline, glyph_with, pen_more, pen_upto
+from Rattle.ttf_parser.types use glyf-Component as Component, glyf-GlyphPoint as GlyphPoint, outline-Segment as Segment, outline-Transform as Transform
+
+-- With no point left, the pass ends where it is, whatever fuel is left.
+pub sizes-done : (d : List ℕ) (fuel s xl yl : ℕ) → sizes_run d fuel s 0 xl yl ≡ Some (s, xl, yl)
+sizes-done d zero s xl yl = refl
+sizes-done d (suc fuel) s xl yl = refl
+
+-- With fuel, the pass reads one more flag.
+pub sizes-step : (d : List ℕ) (fuel s left xl yl : ℕ) → 0 < fuel →
+  sizes_run d fuel s left xl yl ≡ cond (eqb left 0) (Some (s, xl, yl)) (sizes_flag (sizes_run d (fuel - 1)) d s left xl yl (byte_at d s))
+sizes-step d zero s left xl yl none = absurd omega
+sizes-step d (suc fuel) s left xl yl some = grind
+
+-- One flag without a repeat count: the pass goes on one byte later, with one point fewer.
+pub sizes-one : (d : List ℕ) (fuel s left xl yl f : ℕ) → 0 < fuel → 0 < left → byte_at d s ≡ Some f → has f 8 ≡ false →
+  sizes_run d fuel s left xl yl ≡ sizes_run d (fuel - 1) (s + 1) (left - 1) (xl + x_bytes f 1) (yl + y_bytes f 1)
+sizes-one d fuel s left xl yl f some more read plain = grind (sizes-step d fuel s left xl yl some)
+
+-- One flag with a repeat count `r`: the pass goes on two bytes later, with `r + 1` points fewer.
+pub sizes-many : (d : List ℕ) (fuel s left xl yl f r : ℕ) → 0 < fuel → r + 1 ≤ left → byte_at d s ≡ Some f →
+  has f 8 ≡ true → byte_at d (s + 1) ≡ Some r →
+  sizes_run d fuel s left xl yl
+    ≡ sizes_run d (fuel - 1) (s + 2) (left - (r + 1)) (xl + x_bytes f (r + 1)) (yl + y_bytes f (r + 1))
+sizes-many d fuel s left xl yl f r some fits read repeated count = grind (sizes-step d fuel s left xl yl some)
+
+-- One more point of a contour.
+pub pen-next : (plain : Bool) (t : Transform) (p0 : Pen) (pts : List GlyphPoint) (i : ℕ) →
+  pen_upto plain t p0 pts (i + 1) ≡ pen_more plain t (pen_upto plain t p0 pts i) (get_elem? pts i)
+pen-next plain t p0 pts i =
+  let next : i + 1 ≡ suc i = omega in
+  ap (λ n. pen_upto plain t p0 pts n) next
+
+-- One level of a glyph's outline, when a level is left.
+pub outline-step : (gd ld : List ℕ) (long : Bool) (len n : ℕ) (plain : Bool) (t : Transform) (pen : Pen) (bytes : List ℕ)
+  (acc : List Segment) → 0 < n →
+  glyph_outline gd ld long len n plain t pen bytes acc
+    ≡ glyph_with (glyph_outline gd ld long len (n - 1)) gd ld long len plain t pen bytes acc (be16 bytes 0)
+outline-step gd ld long len zero plain t pen bytes acc none = absurd omega
+outline-step gd ld long len (suc n) plain t pen bytes acc some =
+  let back : suc n - 1 ≡ n = omega in
+  rw back refl
+
+-- One component, when fuel is left.
+pub components-step : (inner : Drawing) (gd ld : List ℕ) (long : Bool) (len : ℕ) (t : Transform) (tail : List ℕ)
+  (p fuel : ℕ) (acc : List Segment) → 0 < fuel →
+  components inner gd ld long len t tail p fuel acc
+    ≡ cond (ltb p (length tail))
+        (component_step inner gd ld long len t acc (λ next more. components inner gd ld long len t tail next (fuel - 1) more)
+          (component_at tail p (be16 tail p) (be16 tail (p + 2))))
+        (Some acc)
+components-step inner gd ld long len t tail p zero acc none = absurd omega
+components-step inner gd ld long len t tail p (suc fuel) acc some =
+  let back : suc fuel - 1 ≡ fuel = omega in
+  rw back refl
+
+-- Past the end of the components, nothing more is drawn.
+pub components-end : (inner : Drawing) (gd ld : List ℕ) (long : Bool) (len : ℕ) (t : Transform) (tail : List ℕ)
+  (p fuel : ℕ) (acc : List Segment) → length tail ≤ p → components inner gd ld long len t tail p fuel acc ≡ Some acc
+components-end inner gd ld long len t tail p zero acc past = refl
+components-end inner gd ld long len t tail p (suc fuel) acc past = grind
+
+-- A composite glyph's outline is that of its components, one level down.
+pub outline-composite : (gd ld : List ℕ) (long : Bool) (len n : ℕ) (plain : Bool) (t : Transform) (pen : Pen)
+  (bytes : List ℕ) (acc : List Segment) (z : ℤ) → 0 < n → opt_signed16 (be16 bytes 0) ≡ Some z → z <ℤ pos 0 →
+  10 ≤ length bytes →
+  glyph_outline gd ld long len n plain t pen bytes acc
+    ≡ components (glyph_outline gd ld long len (n - 1)) gd ld long len t (drop 10 bytes) 0 (length (drop 10 bytes)) acc
+outline-composite gd ld long len n plain t pen bytes acc z some word negative long_enough =
+  grind (outline-step gd ld long len n plain t pen bytes acc some)
+
+-- A component that can't be drawn leaves the whole outline undrawn.
+pub components-fail : (inner : Drawing) (gd ld : List ℕ) (long : Bool) (len : ℕ) (t : Transform) (tail : List ℕ)
+  (p fuel : ℕ) (acc : List Segment) (x : Component × ℕ) (bytes : List ℕ) → p < length tail → 0 < fuel →
+  component_at tail p (be16 tail p) (be16 tail (p + 2)) ≡ Some x →
+  glyph_bytes gd ld long len x.0.glyph_id ≡ Some bytes →
+  inner (is_identity (combine t x.0.transform)) (combine t x.0.transform) pen_empty bytes acc ≡ None →
+  components inner gd ld long len t tail p fuel acc ≡ None
+components-fail inner gd ld long len t tail p fuel acc x bytes within some read found undrawn =
+  grind_qf (components-step inner gd ld long len t tail p fuel acc some)
+
+-- The first `k` points are `k` points.
+pub points-run-length : (d : List ℕ) (n fe xe ye : ℕ) (r : Readers) (k : ℕ) → length (points_run d n fe xe ye r k).0 ≡ k
+points-run-length d n fe xe ye r zero = refl
+points-run-length d n fe xe ye r (suc k) = grind (points-run-length d n fe xe ye r k, lengths)
+
+pub from-length : (d : List ℕ) (c total fa : ℕ) (z : Option Sizes) (pts : List GlyphPoint) →
+  glyph_points_from d c total fa z ≡ Some pts → length pts ≡ total
+from-length d c total fa None pts given = absurd (cc given)
+from-length d c total fa (Some z) pts given =
+  grind (points-run-length d c z.0 (z.0 + z.1) (z.0 + z.1 + z.2) (1, or0 (be16 d 0), fa, 0, 0, z.0, pos 0, z.0 + z.1, pos 0) total)
+
+pub ins-length : (d : List ℕ) (c total : ℕ) (o : Option ℕ) (pts : List GlyphPoint) →
+  glyph_points_ins d c total o ≡ Some pts → length pts ≡ total
+ins-length d c total None pts given = absurd (cc given)
+ins-length d c total (Some ins) pts given =
+  from-length d c total (2 * c + 2 + ins) (sizes_run d total (2 * c + 2 + ins) total 0 0) pts given
+
+-- A simple glyph has at most one point more than its last contour's end.
+pub glyph-points-length : (d : List ℕ) (c : ℕ) (pts : List GlyphPoint) → glyph_points d c ≡ Some pts →
+  length pts ≤ or0 (be16 d (2 * c - 2)) + 1
+glyph-points-length d c pts given =
+  grind (ins-length d c (or0 (be16 d (2 * c - 2)) + 1) (be16 d (2 * c)) pts)

@@ -30,7 +30,9 @@ pub struct Rect {
 
 /// The float of an `i16`.
 #[inline]
-pub fn of16(x: i16) -> F {
+pub fn of16(x: i16) -> F
+    ensures { result ≡ specs.float16 x }
+{
     x.cast()
 }
 
@@ -60,6 +62,35 @@ pub fn to_i16(v: F) -> Option<i16> {
         if w >= -32768 && w <= 32767 { Some(w as i16) } else { None }
     } else {
         None
+    }
+}
+
+/// How much an outline may still draw: when `on`, each point of a simple glyph, each component of a composite one and
+/// each operator of a CFF charstring spends one unit of `left`, and drawing stops with `None` once too few are left.
+/// When it is off, nothing is spent and nothing changes.
+#[derive(Clone, Copy, Drop)]
+pub struct Budget {
+    pub on: bool,
+    pub left: usize,
+}
+
+impl Budget {
+    /// `n` units, spent when the budget is on and has them; false, and nothing spent, when it is on without them.
+    pub fn spend(&mut self, n: usize) -> bool
+        ensures { self.new.on ≡ self.old.on }
+        ensures off { self.old.on ≡ false → result ≡ true × self.new.left ≡ self.old.left }
+        ensures spent { self.old.on ≡ true → result ≡ true → self.new.left + n ≡ self.old.left }
+        ensures short { self.old.on ≡ true → result ≡ false → self.old.left < n }
+        ensures { self.new.left ≤ self.old.left }
+    {
+        if !self.on {
+            return true;
+        }
+        if self.left < n {
+            return false;
+        }
+        self.left -= n;
+        true
     }
 }
 
@@ -110,12 +141,16 @@ pub struct Transform {
 }
 
 impl Transform {
-    pub fn identity() -> Transform {
+    pub fn identity() -> Transform
+        ensures { result ≡ specs.identity }
+    {
         Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
     }
 
     /// `ts1` after `ts2`, as the crate's `Transform::combine`.
-    pub fn combine(ts1: Transform, ts2: Transform) -> Transform {
+    pub fn combine(ts1: Transform, ts2: Transform) -> Transform
+        ensures { result ≡ specs.combine ts1 ts2 }
+    {
         Transform {
             a: ts1.a * ts2.a + ts1.c * ts2.b,
             b: ts1.b * ts2.a + ts1.d * ts2.b,
@@ -126,11 +161,16 @@ impl Transform {
         }
     }
 
-    pub fn is_default(&self) -> bool {
+    pub fn is_default(&self) -> bool
+        ensures { result ≡ specs.is_identity self.now }
+    {
         self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0 && self.e == 0.0 && self.f == 0.0
     }
 
-    pub fn apply(&self, x: F, y: F) -> (F, F) {
+    pub fn apply(&self, x: F, y: F) -> (F, F)
+        ensures { result.0 ≡ specs.apply_x self.now x y }
+        ensures { result.1 ≡ specs.apply_y self.now x y }
+    {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
     }
 }

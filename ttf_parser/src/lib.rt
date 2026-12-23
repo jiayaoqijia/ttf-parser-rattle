@@ -20,4 +20,4 @@ pub mod outline;
 
 pub use face::{Face, FaceParsingError, RawFace};
 pub use names::{Name, Names};
-pub use outline::{F, Rect, Segment, Transform};
+pub use outline::{Budget, F, Rect, Segment, Transform};

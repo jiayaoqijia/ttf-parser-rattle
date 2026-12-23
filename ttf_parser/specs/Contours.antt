@@ -1,0 +1,117 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The contours of a simple glyph, as the OpenType specification draws them from its points: a contour starts at its
+-- first on-curve point, or at the point halfway between its first two off-curve ones when it starts with two; two
+-- off-curve points in a row imply an on-curve one halfway between them; each contour is closed back to its start.
+-- Each point goes through the builder's transform, unless that is the identity. Every number is an `f32`, and each
+-- operation rounds as IEEE 754 says.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ℤ, ◌++◌, ◌≡◌, ◌∷◌
+from native.List use get_elem?
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary32, fin
+from RattleIntegers.Integer use negsuc
+from Rattle.ttf_parser.types use glyf-GlyphPoint as GlyphPoint, glyf-Point as Point, outline-Segment as Segment, outline-Transform as Transform,
+    MoveTo, LineTo, QuadTo, Close
+
+abbrev pub one_half : Float
+one_half = fin false 1 (negsuc 0)
+
+-- The point halfway from `p` to `q`, as the crate's `lerp(q, 0.5)`.
+abbrev pub half : Point → Point → Point
+half p q = record {
+  x = add binary32 p.x (mul binary32 one_half (sub binary32 q.x p.x));
+  y = add binary32 p.y (mul binary32 one_half (sub binary32 q.y p.y));
+}
+
+abbrev pub apply_x : Transform → Float → Float → Float
+apply_x t x y = add binary32 (add binary32 (mul binary32 t.a x) (mul binary32 t.c y)) t.e
+
+abbrev pub apply_y : Transform → Float → Float → Float
+apply_y t x y = add binary32 (add binary32 (mul binary32 t.b x) (mul binary32 t.d y)) t.f
+
+-- A point through the transform `t`, or as it is when `plain`.
+abbrev pub mapped : Bool → Transform → Point → Point
+mapped plain t p = cond plain p (record { x = apply_x t p.x p.y; y = apply_y t p.x p.y })
+
+-- The segments that start at, go straight to, or curve through `c` to a point.
+abbrev pub move : Bool → Transform → Point → Segment
+move plain t p = MoveTo (mapped plain t p).x (mapped plain t p).y
+
+abbrev pub line : Bool → Transform → Point → Segment
+line plain t p = LineTo (mapped plain t p).x (mapped plain t p).y
+
+abbrev pub quad : Bool → Transform → Point → Point → Segment
+quad plain t c p = QuadTo (mapped plain t c).x (mapped plain t c).y (mapped plain t p).x (mapped plain t p).y
+
+-- What the builder keeps within a contour: its first on-curve point, its first off-curve point when it starts with
+-- one, and the off-curve point last seen.
+abbrev pub Pen : Type 0
+Pen = Option Point × Option Point × Option Point
+
+abbrev pub pen_empty : Pen
+pen_empty = (None, None, None)
+
+-- A point before the contour has started: an on-curve one starts it; a second off-curve one starts it halfway.
+abbrev pub pen_start : Bool → Transform → Option Point → Option Point → Point → Bool → Pen × List Segment
+pen_start plain t lo (Some off) p on =
+  cond on ((Some p, Some off, lo), [ move plain t p ]) ((Some (half off p), Some off, Some p), [ move plain t (half off p) ])
+pen_start plain t lo None p on = cond on ((Some p, None, lo), [ move plain t p ]) ((None, Some p, lo), [])
+
+-- A point after the contour has started.
+abbrev pub pen_go : Bool → Transform → Point → Option Point → Option Point → Point → Bool → Pen × List Segment
+pen_go plain t fon fo (Some off) p on =
+  cond on ((Some fon, fo, None), [ quad plain t off p ]) ((Some fon, fo, Some p), [ quad plain t off (half off p) ])
+pen_go plain t fon fo None p on = cond on ((Some fon, fo, None), [ line plain t p ]) ((Some fon, fo, Some p), [])
+
+abbrev pub pen_point : Bool → Transform → Pen → Point → Bool → Pen × List Segment
+pen_point plain t (None, fo, lo) p on = pen_start plain t lo fo p on
+pen_point plain t (Some fon, fo, lo) p on = pen_go plain t fon fo lo p on
+
+-- Closing a contour: the curve between its last and its first off-curve points when both are there, then back to
+-- its start.
+abbrev pub close_mid : Bool → Transform → Option Point → Option Point → Option Point × List Segment
+close_mid plain t (Some off1) (Some off2) = (None, [ quad plain t off2 (half off2 off1) ])
+close_mid plain t fo lo = (lo, [])
+
+abbrev pub close_back : Bool → Transform → Option Point → Option Point → Option Point → List Segment
+close_back plain t (Some p) (Some off1) lo = [ quad plain t off1 p ]
+close_back plain t (Some p) None (Some off2) = [ quad plain t off2 p ]
+close_back plain t (Some p) None None = [ line plain t p ]
+close_back plain t None fo lo = []
+
+abbrev pub pen_close : Bool → Transform → Pen → List Segment
+pen_close plain t (fon, fo, lo) =
+  (close_mid plain t fo lo).1 ++ close_back plain t fon fo (close_mid plain t fo lo).0 ++ [ Close ]
+
+-- One point of a contour, and the end of the contour when it is the last.
+abbrev pub pen_push : Bool → Transform → Pen → Point → Bool → Bool → Pen × List Segment
+pen_push plain t pen p on last =
+  cond last (pen_empty, (pen_point plain t pen p on).1 ++ pen_close plain t (pen_point plain t pen p on).0)
+    (pen_point plain t pen p on)
+
+-- The `f32` nearest to a 16-bit integer, which is exact.
+abbrev pub float16 : ℤ → Float
+float16 v = of_int binary32 v
+
+-- A point of the glyph, as floats.
+abbrev pub glyph_point : GlyphPoint → Point
+glyph_point g = record { x = float16 g.x; y = float16 g.y }
+
+abbrev pub pen_more : Bool → Transform → Pen × List Segment → Option GlyphPoint → Pen × List Segment
+pen_more plain t b None = b
+pen_more plain t b (Some g) =
+  ((pen_push plain t b.0 (glyph_point g) g.on_curve g.last).0, b.1 ++ (pen_push plain t b.0 (glyph_point g) g.on_curve g.last).1)
+
+-- The first `k` points, from the pen `p0`.
+abbrev pub pen_upto : Bool → Transform → Pen → List GlyphPoint → ℕ → Pen × List Segment
+pen_upto plain t p0 pts zero = (p0, [])
+pen_upto plain t p0 pts (suc k) = pen_more plain t (pen_upto plain t p0 pts k) (get_elem? pts k)
+
+-- The contours of all the points.
+abbrev pub contours_of : Bool → Transform → Pen → Option (List GlyphPoint) → List Segment
+contours_of plain t p0 None = []
+contours_of plain t p0 (Some pts) = (pen_upto plain t p0 pts (length pts)).1
