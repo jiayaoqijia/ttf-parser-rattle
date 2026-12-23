@@ -57,7 +57,12 @@
 > do the 230 damaged copies of them. 1,000,000 more damaged fonts gave no panic and no endless loop.
 > **Missing:** variable fonts, CFF2, GPOS and GSUB, bitmap and color glyphs, and the [rest of the
 > list](#what-is-missing).
-> **Limits:** composites at most 32 deep and CFF subroutines at most 10, as in the crate. On TrueType fonts it
+> **Limits:** a small font can still ask for an enormous amount of work. Every call ends, but a composite glyph may use
+> another one twice, that one a third one twice, and so on, so the time and the memory double with each level: a font of
+> 932 bytes with 20 levels took 0.4 s and 150 MB for one glyph, and 32 levels would take about half an hour and 600 GB.
+> CFF subroutines that call each other do the same. So for fonts from strangers, run `outline_glyph` with a limit on time
+> and memory from outside; a function with a limit of its own is being made. Composites nest at most 32 deep and CFF
+> subroutines at most 10. On TrueType fonts it
 > is 1.3 to 1.8 times slower than the crate, and on a CFF font a little faster.
 
 A font file is a directory of tables, each found by a tag, an offset and a length. `cmap` maps code points to glyphs,
