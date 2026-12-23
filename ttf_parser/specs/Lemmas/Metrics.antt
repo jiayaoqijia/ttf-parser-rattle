@@ -1,0 +1,19 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The two cases of the rule of `hmtx`.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, false, leb, length, ltb, refl, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.ttf_parser.specs.Bytes use be16
+from Rattle.ttf_parser.specs.Tables use hmtx_advance
+
+-- A glyph with a long metric of its own has the advance of that metric.
+pub advance-own : (d : List ℕ) (metrics total g : ℕ) → g < metrics → g < total →
+    hmtx_advance d metrics total g ≡ be16 d (4 * g)
+advance-own d metrics total g own fits = grind
+
+-- Every glyph past the last long metric has the advance of the last one.
+pub advance-past-last : (d : List ℕ) (metrics total g : ℕ) → metrics ≤ g → g < total →
+    hmtx_advance d metrics total g ≡ be16 d (4 * metrics - 4)
+advance-past-last d metrics total g past fits = grind

@@ -1,0 +1,243 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The kerning table, `kern`: OpenType subtables of formats 0 and 2, Apple ones of formats 0, 2 and 3. Apple's
+//! state tables (format 1) are not read here: such a subtable ends the list.
+
+use crate::bytes::{fits, i16_at, u16_at, u32_at, u8_at};
+
+/// The `kern` table: Apple's or OpenType's, how many subtables its header says, and the bytes after the header.
+#[derive(Clone, Copy)]
+pub struct Table<'a> {
+    aat: bool,
+    count: u32,
+    data: &'a [u8],
+}
+
+/// One subtable.
+#[derive(Clone, Copy)]
+pub struct Subtable<'a> {
+    pub horizontal: bool,
+    pub variable: bool,
+    pub has_cross_stream: bool,
+    pub format: u8,
+    data: &'a [u8],
+    header_len: usize,
+}
+
+/// The subtables, one after the other.
+#[derive(Clone, Copy)]
+pub struct Subtables<'a> {
+    table: Table<'a>,
+    at: usize,
+}
+
+impl<'a> Table<'a> {
+    pub fn parse(d: &'a [u8]) -> Option<Table<'a>> {
+        let version = u16_at(d, 0)?;
+        if version == 0 {
+            let count = u16_at(d, 2)? as u32;
+            if d.len() < 4 {
+                return None;
+            }
+            Some(Table { aat: false, count: count, data: d.split_at(4).1 })
+        } else {
+            let count = u32_at(d, 4)?;
+            if d.len() < 8 {
+                return None;
+            }
+            Some(Table { aat: true, count: count, data: d.split_at(8).1 })
+        }
+    }
+
+    pub fn subtables(&self) -> Subtables<'a> {
+        Subtables { table: *self, at: 0 }
+    }
+}
+
+impl<'a> Subtables<'a> {
+    /// The next subtable. As in the crate, the count in the header only matters when it is 0 or 1: the list ends
+    /// at the end of the data, or at a subtable that can't be read.
+    pub fn next(&mut self) -> Option<Subtable<'a>> {
+        let d = self.table.data;
+        if self.table.count == 0 || self.at >= d.len() {
+            return None;
+        }
+        let p = self.at;
+        if self.table.aat {
+            let table_len = u32_at(d, p)? as usize;
+            let coverage = u8_at(d, p + 4)?;
+            let format = u8_at(d, p + 5)?;
+            if format > 3 || format == 1 {
+                return None;
+            }
+            if table_len < 8 {
+                return None;
+            }
+            let len = table_len - 8;
+            if !fits(d, p + 8, len) {
+                return None;
+            }
+            self.at = p + 8 + len;
+            let data = d.split_at(p + 8 + len).0.split_at(p + 8).1;
+            if format == 0 && !pairs_fit(data) {
+                return None;
+            }
+            Some(Subtable {
+                horizontal: coverage & 128 == 0,
+                variable: coverage & 32 != 0,
+                has_cross_stream: coverage & 64 != 0,
+                format: format,
+                data: data,
+                header_len: 8,
+            })
+        } else {
+            let table_len = u16_at(d, p + 2)? as usize;
+            let format = u8_at(d, p + 4)?;
+            let coverage = u8_at(d, p + 5)?;
+            if format != 0 && format != 2 {
+                return None;
+            }
+            if p + 6 > d.len() {
+                return None;
+            }
+            let len = if self.table.count == 1 {
+                d.len() - (p + 6)
+            } else if table_len >= 6 {
+                table_len - 6
+            } else {
+                return None;
+            };
+            if !fits(d, p + 6, len) {
+                return None;
+            }
+            self.at = p + 6 + len;
+            let data = d.split_at(p + 6 + len).0.split_at(p + 6).1;
+            if format == 0 && !pairs_fit(data) {
+                return None;
+            }
+            Some(Subtable {
+                horizontal: coverage & 1 != 0,
+                variable: false,
+                has_cross_stream: coverage & 4 != 0,
+                format: format,
+                data: data,
+                header_len: 6,
+            })
+        }
+    }
+}
+
+/// A format 0 subtable holds as many pairs as it says.
+fn pairs_fit(d: &[u8]) -> bool {
+    match u16_at(d, 0) {
+        Some(n) => fits(d, 8, 6 * n as usize),
+        None => false,
+    }
+}
+
+impl<'a> Subtable<'a> {
+    /// The kerning of a pair of glyphs, if this subtable has one.
+    pub fn glyphs_kerning(&self, left: u16, right: u16) -> Option<i16> {
+        if self.format == 0 {
+            pairs(self.data, left, right)
+        } else if self.format == 2 {
+            classes(self.data, self.header_len, left, right)
+        } else {
+            matrix(self.data, left, right)
+        }
+    }
+}
+
+/// Format 0: the crate's binary search over pairs sorted by `left << 16 | right`.
+fn pairs(d: &[u8], left: u16, right: u16) -> Option<i16> {
+    let needle = left as u32 * 65536 + right as u32;
+    let n = u16_at(d, 0)? as usize;
+    let mut size = n;
+    if size == 0 {
+        return None;
+    }
+    let mut base = 0;
+    while size > 1 {
+        let half = size / 2;
+        let mid = base + half;
+        if u32_at(d, 8 + 6 * mid)? <= needle {
+            base = mid;
+        }
+        size -= half;
+    }
+    if u32_at(d, 8 + 6 * base)? == needle { i16_at(d, 12 + 6 * base) } else { None }
+}
+
+/// The class of a glyph in a format 2 class table at `offset`.
+fn class2(d: &[u8], glyph: u16, offset: usize) -> Option<u16> {
+    if offset > d.len() {
+        return None;
+    }
+    let first = u16_at(d, offset)?;
+    if glyph < first {
+        return None;
+    }
+    let index = glyph - first;
+    let n = u16_at(d, offset + 2)?;
+    if !fits(d, offset + 4, 2 * n as usize) {
+        return None;
+    }
+    if index < n { u16_at(d, offset + 4 + 2 * index as usize) } else { None }
+}
+
+/// Format 2: a left and a right class, whose sum is the offset of the value.
+fn classes(d: &[u8], header_len: usize, left: u16, right: u16) -> Option<i16> {
+    let l = u16_at(d, 2)? as usize;
+    if l < header_len {
+        return None;
+    }
+    let r = u16_at(d, 4)? as usize;
+    if r < header_len {
+        return None;
+    }
+    let a = u16_at(d, 6)? as usize;
+    if a < header_len {
+        return None;
+    }
+    let lc = match class2(d, left, l - header_len) { Some(c) => c, None => 0 } as usize;
+    let rc = match class2(d, right, r - header_len) { Some(c) => c, None => 0 } as usize;
+    if lc < a - header_len {
+        return None;
+    }
+    let index = lc + rc;
+    if index < header_len {
+        return None;
+    }
+    i16_at(d, index - header_len)
+}
+
+/// Format 3 (Apple): classes of each glyph, and an index into the values for each pair of classes.
+fn matrix(d: &[u8], left: u16, right: u16) -> Option<i16> {
+    let glyphs = u16_at(d, 0)? as usize;
+    let values = u8_at(d, 2)? as usize;
+    let left_classes = u8_at(d, 3)? as usize;
+    let right_classes = u8_at(d, 4)? as usize;
+    let indices = (left_classes * right_classes) % 65536;
+    let v = 6;
+    let lh = v + 2 * values;
+    let rh = lh + glyphs;
+    let ix = rh + glyphs;
+    if !fits(d, ix, indices) {
+        return None;
+    }
+    if left as usize >= glyphs || right as usize >= glyphs {
+        return None;
+    }
+    let lc = u8_at(d, lh + left as usize)? as usize;
+    let rc = u8_at(d, rh + right as usize)? as usize;
+    if lc > left_classes || rc > right_classes {
+        return None;
+    }
+    let index = (lc * right_classes + rc) % 65536;
+    if index >= indices {
+        return None;
+    }
+    let k = u8_at(d, ix + index)? as usize;
+    if k < values { i16_at(d, v + 2 * k) } else { None }
+}

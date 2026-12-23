@@ -1,0 +1,15 @@
+bug	function	verdict	counts	why
+advance reads the side bearing	Hmtx::advance	refused	yes	open goal returns of Hmtx::advance: result ≡ hmtx_advance
+advance past the last metric reads half a metric early	Hmtx::advance	refused	yes	open goal returns of Hmtx::advance: result ≡ hmtx_advance
+format 12 adds one to the glyph	cmap::format12	refused	yes	open goals overflow_add-id-2 and returns (in_group) of format12
+map4 adds one to the delta	cmap::map4	refused	yes	open goal returns-then-id_range_offset-eq0 of map4: result ≡ seg_glyph
+format 4 takes a segment that ends one before	cmap::format4	refused	yes	open goal returns-else-start_value-c of format4 (in_segment)
+a table ends one byte early	RawFace::bytes (Face::parse)	refused	yes	open goals overflow_sub-end and split_at-2-requires of RawFace::bytes
+a name may end one past the data	Names::get	refused	yes	open goals split_at-requires of Names::get
+push lets a 49th argument in	cff::Machine::push (outline_glyph)	refused	yes	open goal in_bounds-self-stack of Machine::push: len < 48
+components may nest one deeper than the limit	glyf::outline_impl (outline_glyph)	refused	yes	open goal outline_impl-smaller: the size 32 - depth doesn't fall
+a subroutine is called past the nesting limit	cff::charstring (outline_glyph)	refused	yes	open goal charstring-smaller: the size 10 - depth doesn't fall
+the pair search looks one past the middle	kern pairs (glyphs_kerning)	refused	yes	open goal loop-size-preserved of kern pairs
+the DICT search runs one byte past the end	cff::Dict::next (Face::parse)	refused	yes	open goal skip_number-p-requires of Dict::next: p ≤ length
+always an error: map4 reads past the segments	cmap::map4	refused	yes	open goal in_bounds-d of map4: len < len, false for every input; the build must refuse it
+harmless twin: simple_points tests n < 1	glyf::simple_points	accepted	no	the twin: the same code written otherwise, which must be accepted

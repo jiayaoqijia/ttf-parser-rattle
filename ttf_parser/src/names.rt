@@ -1,0 +1,105 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The naming table, `name`, of version 0 or 1: records that point into a storage area.
+
+use crate::bytes::{fits, u16_at};
+
+/// One name: its ids and its bytes in the storage area.
+#[derive(Clone, Copy)]
+pub struct Name<'a> {
+    pub platform_id: u16,
+    pub encoding_id: u16,
+    pub language_id: u16,
+    pub name_id: u16,
+    pub name: &'a [u8],
+}
+
+/// The records of `name` and its storage area.
+#[derive(Clone, Copy)]
+pub struct Names<'a> {
+    data: &'a [u8],
+    records: usize,
+    count: u16,
+    storage: usize,
+}
+
+impl<'a> Names<'a> {
+    /// No names.
+    pub fn empty() -> Names<'a> {
+        Names { data: &[], records: 0, count: 0, storage: 0 }
+    }
+
+    /// The names of a `name` table, or none if the table can't be read. As in the crate, a version 1 table's
+    /// language tags are skipped before the records.
+    pub fn parse(data: &'a [u8]) -> Names<'a> {
+        match parse(data) {
+            Some(n) => n,
+            None => Names::empty(),
+        }
+    }
+
+    /// How many records.
+    pub fn len(&self) -> u16 {
+        self.count
+    }
+
+    /// Name `index`, if its record names a known platform and its bytes are in the storage area. The crate's
+    /// iterator ends at the first name that is `None`.
+    pub fn get(&self, index: u16) -> Option<Name<'a>> {
+        if index >= self.count {
+            return None;
+        }
+        let r = self.records.saturating_add(12 * index as usize);
+        let platform_id = u16_at(self.data, r)?;
+        if platform_id > 4 {
+            return None;
+        }
+        // The record was read, so `r + 12` is at most the length.
+        let encoding_id = u16_at(self.data, r + 2)?;
+        let language_id = u16_at(self.data, r + 4)?;
+        let name_id = u16_at(self.data, r + 6)?;
+        let length = u16_at(self.data, r + 8)? as usize;
+        let offset = u16_at(self.data, r + 10)? as usize;
+        let start = self.storage.saturating_add(offset);
+        let end = start.saturating_add(length);
+        if end > self.data.len() {
+            return None;
+        }
+        Some(Name {
+            platform_id: platform_id,
+            encoding_id: encoding_id,
+            language_id: language_id,
+            name_id: name_id,
+            name: self.data.split_at(end).0.split_at(start).1,
+        })
+    }
+}
+
+fn parse(data: &[u8]) -> Option<Names> {
+    let version = u16_at(data, 0)?;
+    let count = u16_at(data, 2)?;
+    let storage_offset = u16_at(data, 4)? as usize;
+    let mut p = 6;
+    if version == 1 {
+        let tags = u16_at(data, 6)? as usize;
+        if tags * 4 > 65535 {
+            return None;
+        }
+        p = 8 + tags * 4;
+    } else if version != 0 {
+        return None;
+    }
+    if !fits(data, p, 12 * count as usize) {
+        return None;
+    }
+    let records = p;
+    p += 12 * count as usize;
+    if p < storage_offset {
+        p = storage_offset;
+    }
+    if p > data.len() {
+        return None;
+    }
+    Some(Names { data: data, records: records, count: count, storage: p })
+}

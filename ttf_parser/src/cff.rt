@@ -1,0 +1,1388 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Compact Font Format 1 outlines (`CFF `): INDEXes, the top, private and font DICTs, the charset, FDSelect, and
+//! the Type 2 charstring interpreter. Subroutines and `seac` accents nest at most 10 deep, as in the crate.
+
+use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
+use core::num::casts::FloatCast;
+
+use crate::outline::{F, Rect, RectF, Segment, of16, of32};
+
+/// The crate's limit on how deep subroutines and accents nest.
+pub const STACK_LIMIT: u8 = 10;
+
+/// The crate's limit on the arguments of one operator, and on the operands of a DICT operator.
+pub const MAX_ARGUMENTS: usize = 48;
+
+/// The Standard Encoding: the string id of each code, for `seac`.
+const STANDARD_ENCODING: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6,
+    7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
+    92, 93, 94, 95, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 0, 111, 112, 113, 114, 0, 115, 116, 117,
+    118, 119, 120, 121, 122, 0, 123, 0, 124, 125, 126, 127, 128, 129, 130, 131, 0, 132, 133, 0, 134, 135, 136, 137, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 138, 0, 139, 0, 0, 0, 0, 140, 141, 142, 143, 0, 0, 0, 0, 0, 144, 0, 0,
+    0, 145, 0, 0, 146, 147, 148, 149, 0, 0, 0, 0,
+];
+
+/// The bytes of `d` from `start` to `end`, if they are there.
+pub fn part(d: &[u8], start: usize, end: usize) -> Option<&[u8]> {
+    if start <= end && end <= d.len() { Some(d.split_at(end).0.split_at(start).1) } else { None }
+}
+
+/// The bytes of `d` from `start` on, if `start` is not past the end.
+pub fn tail(d: &[u8], start: usize) -> Option<&[u8]> {
+    if start <= d.len() { Some(d.split_at(start).1) } else { None }
+}
+
+// ---- INDEX
+
+/// An INDEX: its `count + 1` offsets, of `size` bytes each, and the data they point into.
+#[derive(Clone, Copy)]
+pub struct Index<'a> {
+    offsets: &'a [u8],
+    size: usize,
+    data: &'a [u8],
+}
+
+impl<'a> Index<'a> {
+    fn empty(d: &'a [u8]) -> Index<'a> {
+        let none = d.split_at(0).0;
+        Index { offsets: none, size: 1, data: none }
+    }
+
+    /// Offset `i`, less one, as the crate's `VarOffsets::get`: `None` past the offsets or for an offset of 0.
+    fn offset(&self, i: u32) -> Option<u32> {
+        if self.size == 0 || i as usize >= self.offsets.len() / self.size {
+            return None;
+        }
+        let p = (i as usize).saturating_mul(self.size);
+        let n = if self.size == 1 {
+            u8_at(self.offsets, p)? as u32
+        } else if self.size == 2 {
+            u16_at(self.offsets, p)? as u32
+        } else if self.size == 3 {
+            let hi = u8_at(self.offsets, p)? as u32;
+            let lo = u16_at(self.offsets, p + 1)? as u32;
+            hi * 65536 + lo
+        } else {
+            u32_at(self.offsets, p)?
+        };
+        if n == 0 { None } else { Some(n - 1) }
+    }
+
+    /// How many items.
+    pub fn len(&self) -> u32 {
+        // As the crate's `data.len() as u32 / size`.
+        let total = self.offsets.len() % 4294967296;
+        let n = if self.size == 0 { 0 } else { (total / self.size) as u32 };
+        if n == 0 { 0 } else { n - 1 }
+    }
+
+    /// Item `i`.
+    pub fn get(&self, i: u32) -> Option<&'a [u8]> {
+        if i == 4294967295 {
+            return None;
+        }
+        let start = self.offset(i)? as usize;
+        let end = self.offset(i + 1)? as usize;
+        part(self.data, start, end)
+    }
+}
+
+/// The INDEX with a 16-bit count at `p`, and where the stream stands after it.
+fn parse_index(d: &[u8], p: usize) -> Option<(Index, usize)> {
+    let count = u16_at(d, p)? as usize;
+    let p = p + 2;
+    if count == 0 {
+        return Some((Index::empty(d), p));
+    }
+    let size = u8_at(d, p)? as usize;
+    if size < 1 || size > 4 {
+        return None;
+    }
+    let p = p + 1;
+    let len = (count + 1) * size;
+    let offsets = part(d, p, p + len)?;
+    let p = p + len;
+    let bare = Index { offsets: offsets, size: size, data: d.split_at(0).0 };
+    match bare.offset(count as u32) {
+        Some(last) => {
+            let end = p + last as usize;
+            let data = part(d, p, end)?;
+            Some((Index { offsets: offsets, size: size, data: data }, end))
+        }
+        None => Some((Index::empty(d), p)),
+    }
+}
+
+/// Where the stream stands after the INDEX at `p`. As in the crate, its data is skipped without a check.
+fn skip_index(d: &[u8], p: usize) -> Option<usize> {
+    let count = u16_at(d, p)? as usize;
+    let p = p + 2;
+    if count == 0 {
+        return Some(p);
+    }
+    let size = u8_at(d, p)? as usize;
+    if size < 1 || size > 4 {
+        return None;
+    }
+    let p = p + 1;
+    let len = (count + 1) * size;
+    let offsets = part(d, p, p + len)?;
+    let p = p + len;
+    let bare = Index { offsets: offsets, size: size, data: d.split_at(0).0 };
+    match bare.offset(count as u32) {
+        Some(last) => Some(p + last as usize),
+        None => Some(p),
+    }
+}
+
+// ---- DICT
+
+/// A byte that is an operator, not the start of a number.
+fn is_operator(b: u8) -> bool {
+    b <= 27 || b == 31 || b == 255
+}
+
+/// The first `n` bytes of `t` read as Rust's `f64::from_str` reads the crate's text of a real number, then truncated
+/// and saturated to an `i32`, as `as i32` does: a sign, digits with at most one point and at least one digit, then
+/// perhaps `E`, a sign and at least one digit. The truncation is of the exact decimal, where the crate truncates the
+/// nearest `f64`: the two differ only for a fraction within 2⁻⁵² of the next whole number.
+fn decimal(t: &[u8; 64], n: usize) -> Option<i32>
+    requires { n ≤ 64 }
+{
+    let mut i = 0;
+    let negative = n > 0 && t[0] == 45;
+    if negative {
+        i = 1;
+    }
+    let mut digits = [0u8; 64];
+    let mut count = 0;
+    let mut point = 0;
+    let mut seen_point = false;
+    while i < n && (t[i] == 46 || (t[i] >= 48 && t[i] <= 57)) {
+        if t[i] == 46 {
+            if seen_point {
+                return None;
+            }
+            seen_point = true;
+            point = count;
+        } else {
+            digits[count] = t[i] - 48;
+            count += 1;
+        }
+        i += 1;
+    }
+    if !seen_point {
+        point = count;
+    }
+    if count == 0 {
+        return None;
+    }
+    let mut exponent: i64 = 0;
+    if i < n {
+        if t[i] != 69 {
+            return None;
+        }
+        i += 1;
+        let mut minus = false;
+        if i < n && t[i] == 45 {
+            minus = true;
+            i += 1;
+        }
+        if i >= n {
+            return None;
+        }
+        while i < n {
+            if t[i] < 48 || t[i] > 57 {
+                return None;
+            }
+            if exponent < 1000000 {
+                exponent = exponent * 10 + (t[i] - 48) as i64;
+            }
+            i += 1;
+        }
+        if minus {
+            exponent = 0 - exponent;
+        }
+    }
+    let w = point as i64 + exponent;
+    let whole: usize = if w <= 0 { 0 } else { w as usize };
+    // The crate stops at a value above 2³¹; here the value stops growing there.
+    let mut value: i64 = 0;
+    let mut k: usize = 0;
+    while k < whole {
+        if value <= 2147483648 {
+            let digit = if k < count && k < 64 { digits[k] as i64 } else { 0 };
+            value = value * 10 + digit;
+        }
+        k += 1;
+    }
+    if negative {
+        if value >= 2147483648 { Some(-2147483648) } else { Some(0 - value as i32) }
+    } else if value >= 2147483647 {
+        Some(2147483647)
+    } else {
+        Some(value as i32)
+    }
+}
+
+/// A real number's nibbles from `p` on, as the crate turns them into at most 64 bytes of text, and then into an
+/// `i32`. `None` where the crate gives none. Also gives where the number ends.
+fn real(d: &[u8], p: usize) -> Option<(i32, usize)>
+    ensures { (x : _) → result ≡ Some x → p ≤ x.1 }
+{
+    let mut text = [0u8; 64];
+    let mut n = 0;
+    let mut p = p;
+    let mut done = false;
+    while !done {
+        let b = u8_at(d, p)?;
+        p += 1;
+        let mut k: u8 = 0;
+        while k < 2 && !done {
+            let nibble = if k == 0 { b / 16 } else { b % 16 };
+            if nibble == 15 {
+                done = true;
+            } else {
+                if n >= 64 {
+                    return None;
+                }
+                if nibble <= 9 {
+                    text[n] = 48 + nibble;
+                } else if nibble == 10 {
+                    text[n] = 46;
+                } else if nibble == 11 {
+                    text[n] = 69;
+                } else if nibble == 12 {
+                    if n + 1 >= 64 {
+                        return None;
+                    }
+                    text[n] = 69;
+                    n += 1;
+                    text[n] = 45;
+                } else if nibble == 14 {
+                    text[n] = 45;
+                } else {
+                    return None;
+                }
+                n += 1;
+            }
+            k += 1;
+        }
+    }
+    Some((decimal(&text, n)?, p))
+}
+
+/// The number that starts with `b0`, whose bytes go on at `p`, and where it ends.
+fn number(d: &[u8], b0: u8, p: usize) -> Option<(i32, usize)>
+    requires { p ≤ length d.now }
+    ensures { (x : _) → result ≡ Some x → p ≤ x.1 }
+{
+    if b0 == 28 {
+        Some((i16_at(d, p)? as i32, p + 2))
+    } else if b0 == 29 {
+        Some((u32_at(d, p)?.cast_signed(), p + 4))
+    } else if b0 == 30 {
+        real(d, p)
+    } else if b0 >= 32 && b0 <= 246 {
+        Some((b0 as i32 - 139, p))
+    } else if b0 >= 247 && b0 <= 250 {
+        let b1 = u8_at(d, p)? as i32;
+        Some(((b0 as i32 - 247) * 256 + b1 + 108, p + 1))
+    } else if b0 >= 251 && b0 <= 254 {
+        let b1 = u8_at(d, p)? as i32;
+        Some((0 - (b0 as i32 - 251) * 256 - b1 - 108, p + 1))
+    } else {
+        None
+    }
+}
+
+/// Where the number that starts with `b0` ends, as the crate's `skip_number`, which reads no bytes but those of a
+/// real number.
+fn skip_number(d: &[u8], b0: u8, p: usize) -> Option<usize>
+    requires { p ≤ length d.now }
+    ensures { (r : ℕ) → result ≡ Some r → p ≤ r }
+{
+    if b0 == 28 {
+        Some(p + 2)
+    } else if b0 == 29 {
+        Some(p + 4)
+    } else if b0 == 30 {
+        let mut p = p;
+        let mut done = false;
+        while !done && p < d.len() {
+            let b = d[p];
+            p += 1;
+            if b / 16 == 15 || b % 16 == 15 {
+                done = true;
+            }
+        }
+        Some(p)
+    } else if b0 >= 32 && b0 <= 246 {
+        Some(p)
+    } else if b0 >= 247 && b0 <= 254 {
+        Some(p + 1)
+    } else {
+        None
+    }
+}
+
+/// A DICT being read. An operand is kept as the crate's `operands[i] as i32`, since only offsets and ranges are used.
+#[derive(Clone, Copy, Drop)]
+struct Dict<'a> {
+    data: &'a [u8],
+    offset: usize,
+    operands_offset: usize,
+    operands: [i32; 48],
+    len: usize,
+}
+
+impl<'a> Dict<'a> {
+    fn new(data: &'a [u8]) -> Dict<'a> {
+        Dict { data: data, offset: 0, operands_offset: 0, operands: [0; 48], len: 0 }
+    }
+
+    /// The next operator, after its operands.
+    fn next(&mut self) -> Option<u16> {
+        if self.offset > self.data.len() {
+            return None;
+        }
+        self.operands_offset = self.offset;
+        let data = self.data;
+        let mut p = self.offset;
+        while p < data.len() {
+            let b = data[p];
+            p += 1;
+            if is_operator(b) {
+                let mut op = b as u16;
+                if b == 12 {
+                    op = 1200 + u8_at(data, p)? as u16;
+                    p += 1;
+                }
+                self.offset = p;
+                return Some(op);
+            }
+            p = skip_number(data, b, p)?;
+        }
+        None
+    }
+
+    /// The operands of the last operator, at most 48.
+    fn read_operands(&mut self) -> Option<()> {
+        if self.operands_offset > self.data.len() {
+            return None;
+        }
+        self.len = 0;
+        let data = self.data;
+        let mut p = self.operands_offset;
+        while p < data.len() {
+            let b = data[p];
+            p += 1;
+            if is_operator(b) {
+                return Some(());
+            }
+            let (v, next) = number(data, b, p)?;
+            p = next;
+            self.operands[self.len] = v;
+            self.len += 1;
+            if self.len >= 48 {
+                return Some(());
+            }
+        }
+        Some(())
+    }
+
+    fn offset_operand(&mut self) -> Option<usize> {
+        self.read_operands()?;
+        if self.len == 1 && self.operands[0] >= 0 { Some(self.operands[0] as usize) } else { None }
+    }
+
+    fn range_operand(&mut self) -> Option<(usize, usize)> {
+        self.read_operands()?;
+        if self.len == 2 && self.operands[0] >= 0 && self.operands[1] >= 0 {
+            let len = self.operands[0] as usize;
+            let start = self.operands[1] as usize;
+            Some((start, start + len))
+        } else {
+            None
+        }
+    }
+}
+
+/// What the top DICT says.
+#[derive(Clone, Copy, Drop)]
+struct TopDict {
+    charset_offset: Option<usize>,
+    encoding_offset: Option<usize>,
+    char_strings_offset: usize,
+    private_dict_range: Option<(usize, usize)>,
+    has_ros: bool,
+    fd_array_offset: Option<usize>,
+    fd_select_offset: Option<usize>,
+}
+
+/// The top DICT, from the INDEX at `p`, and where the stream stands after that INDEX.
+fn top_dict(d: &[u8], p: usize) -> Option<(TopDict, usize)> {
+    let (index, p) = parse_index(d, p)?;
+    let data = index.get(0)?;
+    let mut top = TopDict {
+        charset_offset: None,
+        encoding_offset: None,
+        char_strings_offset: 0,
+        private_dict_range: None,
+        has_ros: false,
+        fd_array_offset: None,
+        fd_select_offset: None,
+    };
+    let mut dict = Dict::new(data);
+    // Each operator takes a byte at least, so the fuel lasts past the last one.
+    let mut fuel = data.len() + 1;
+    let mut more = true;
+    while more && fuel > 0 {
+        fuel -= 1;
+        match dict.next() {
+            None => {
+                more = false;
+            }
+            Some(op) => {
+                if op == 15 {
+                    top.charset_offset = dict.offset_operand();
+                } else if op == 16 {
+                    top.encoding_offset = dict.offset_operand();
+                } else if op == 17 {
+                    top.char_strings_offset = dict.offset_operand()?;
+                } else if op == 18 {
+                    top.private_dict_range = dict.range_operand();
+                } else if op == 1207 {
+                    dict.read_operands()?;
+                } else if op == 1230 {
+                    top.has_ros = true;
+                } else if op == 1236 {
+                    top.fd_array_offset = dict.offset_operand();
+                } else if op == 1237 {
+                    top.fd_select_offset = dict.offset_operand();
+                }
+            }
+        }
+    }
+    Some((top, p))
+}
+
+/// The offset of the local subroutines that a private DICT gives, if it gives one. Its widths matter only to
+/// advances, which this crate takes from `hmtx`.
+fn local_subrs_offset(data: &[u8]) -> Option<usize> {
+    let mut dict = Dict::new(data);
+    let mut offset = None;
+    // Each operator takes a byte at least, so the fuel lasts past the last one.
+    let mut fuel = data.len() + 1;
+    let mut more = true;
+    while more && fuel > 0 {
+        fuel -= 1;
+        match dict.next() {
+            None => {
+                more = false;
+            }
+            Some(op) => {
+                if op == 19 {
+                    offset = dict.offset_operand();
+                }
+            }
+        }
+    }
+    offset
+}
+
+/// The range of the private DICT that a font DICT names first.
+fn font_dict_private(data: &[u8]) -> Option<(usize, usize)> {
+    let mut dict = Dict::new(data);
+    let mut found = None;
+    // Each operator takes a byte at least, so the fuel lasts past the last one.
+    let mut fuel = data.len() + 1;
+    let mut more = true;
+    while more && fuel > 0 {
+        fuel -= 1;
+        match dict.next() {
+            None => {
+                more = false;
+            }
+            Some(op) => {
+                if op == 18 {
+                    found = dict.range_operand();
+                    more = false;
+                }
+            }
+        }
+    }
+    found
+}
+
+// ---- Charset and FDSelect
+
+/// The charset: 0 to 2 for ISOAdobe, Expert and ExpertSubset; 10, 11 and 12 for formats 0, 1 and 2, with the bytes
+/// of their arrays and how many records they hold.
+#[derive(Clone, Copy)]
+struct Charset<'a> {
+    kind: u8,
+    data: &'a [u8],
+    count: usize,
+}
+
+fn parse_charset(d: &[u8], p: usize, number_of_glyphs: u16) -> Option<Charset> {
+    let format = u8_at(d, p)?;
+    let p = p + 1;
+    let left = if number_of_glyphs == 0 { 0 } else { number_of_glyphs as usize - 1 };
+    if format == 0 {
+        Some(Charset { kind: 10, data: part(d, p, p + 2 * left)?, count: left })
+    } else if format == 1 || format == 2 {
+        let size: usize = if format == 1 { 3 } else { 4 };
+        let mut total = left;
+        let mut count: usize = 0;
+        let mut q = p;
+        while total > 0 {
+            let n = if format == 1 {
+                u8_at(d, q + 2)? as usize + 1
+            } else {
+                let l = u16_at(d, q + 2)? as usize;
+                if l == 65535 {
+                    return None;
+                }
+                l + 1
+            };
+            if n > total {
+                return None;
+            }
+            total -= n;
+            count += 1;
+            q += size;
+        }
+        Some(Charset { kind: format + 10, data: part(d, p, q)?, count: count })
+    } else {
+        None
+    }
+}
+
+impl<'a> Charset<'a> {
+    fn sid_to_gid(&self, sid: u16) -> Option<u16> {
+        if sid == 0 {
+            return Some(0);
+        }
+        // The array holds `count` records and nothing more, so a walk over its bytes visits each record once.
+        let data = self.data;
+        if self.kind == 10 {
+            let mut p = 0;
+            let mut i: u16 = 0;
+            while p < data.len() {
+                if u16_at(data, p)? == sid {
+                    return Some(i.wrapping_add(1));
+                }
+                p += 2;
+                i = i.wrapping_add(1);
+            }
+            None
+        } else if self.kind == 11 || self.kind == 12 {
+            let size: usize = if self.kind == 11 { 3 } else { 4 };
+            let mut glyph: u16 = 1;
+            let mut p = 0;
+            while p < data.len() {
+                let first = u16_at(data, p)?;
+                let left = if self.kind == 11 { u8_at(data, p + 2)? as u16 } else { u16_at(data, p + 2)? };
+                if first <= sid && sid as u32 <= first as u32 + left as u32 {
+                    return Some(glyph.wrapping_add(sid - first));
+                }
+                glyph = glyph.wrapping_add(left.wrapping_add(1));
+                p += size;
+            }
+            None
+        } else {
+            None
+        }
+    }
+}
+
+/// The crate's `i32::try_num_from(f32)`.
+fn to_i32(n: F) -> Option<i32> {
+    let low: F = of32(-2147483648);
+    let high: F = of32(2147483647);
+    if n >= low && n < high {
+        let v: i32 = n.cast();
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// The glyph of a `seac` code, through the Standard Encoding and the charset.
+fn seac_glyph(charset: &Charset, n: F) -> Option<u16> {
+    let code = to_i32(n)?;
+    if code < 0 || code > 255 {
+        return None;
+    }
+    let sid = STANDARD_ENCODING[code as usize] as u16;
+    if charset.kind == 0 {
+        if code <= 228 { Some(sid) } else { None }
+    } else if charset.kind <= 2 {
+        None
+    } else {
+        charset.sid_to_gid(sid)
+    }
+}
+
+/// FDSelect: format 0 or 3, and the bytes after the format.
+#[derive(Clone, Copy)]
+struct FdSelect<'a> {
+    format: u8,
+    data: &'a [u8],
+}
+
+impl<'a> FdSelect<'a> {
+    fn font_dict_index(&self, glyph_id: u16) -> Option<u8> {
+        if self.format == 0 {
+            u8_at(self.data, glyph_id as usize)
+        } else {
+            let ranges = u16_at(self.data, 0)?;
+            if ranges == 0 || ranges == 65535 {
+                return None;
+            }
+            let mut first = u16_at(self.data, 2)?;
+            let mut index = u8_at(self.data, 4)?;
+            let mut p: usize = 5;
+            let mut k: u16 = 0;
+            while k < ranges {
+                let next = u16_at(self.data, p)?;
+                p += 2;
+                if first <= glyph_id && glyph_id < next {
+                    return Some(index);
+                }
+                index = u8_at(self.data, p)?;
+                p += 1;
+                first = next;
+                k += 1;
+            }
+            None
+        }
+    }
+}
+
+/// The encoding at `offset` can be read: format 0 or 1, and its supplements.
+fn encoding_fits(d: &[u8], offset: usize) -> Option<()> {
+    let format = u8_at(d, offset)?;
+    let count = u8_at(d, offset + 1)? as usize;
+    let p = offset + 2;
+    let f = format % 128;
+    let size: usize = if f == 0 {
+        1
+    } else if f == 1 {
+        2
+    } else {
+        return None;
+    };
+    part(d, p, p + size * count)?;
+    let p = p + size * count;
+    if format >= 128 {
+        let n = u8_at(d, p)? as usize;
+        part(d, p + 1, p + 1 + 3 * n)?;
+    }
+    Some(())
+}
+
+// ---- The table
+
+/// The `CFF ` table, read as far as outlines need.
+#[derive(Clone, Copy)]
+pub struct Table<'a> {
+    data: &'a [u8],
+    global_subrs: Index<'a>,
+    charset: Charset<'a>,
+    char_strings: Index<'a>,
+    cid: bool,
+    /// Of a SID font.
+    local_subrs: Index<'a>,
+    /// Of a CID font.
+    fd_array: Index<'a>,
+    fd_select: FdSelect<'a>,
+}
+
+impl<'a> Table<'a> {
+    /// The table, if its header, INDEXes, top DICT and charset can be read, and its encoding and private DICT, or
+    /// for a CID font its FDArray and FDSelect.
+    pub fn parse(d: &'a [u8]) -> Option<Table<'a>> {
+        let major = u8_at(d, 0)?;
+        let header_size = u8_at(d, 2)? as usize;
+        if major != 1 {
+            return None;
+        }
+        let mut p: usize = 4;
+        if header_size > 4 {
+            p += header_size - 4;
+        }
+        p = skip_index(d, p)?;
+        let (top, p) = top_dict(d, p)?;
+        if top.char_strings_offset == 0 {
+            return None;
+        }
+        let (_strings, p) = parse_index(d, p)?;
+        let (global_subrs, _p) = parse_index(d, p)?;
+        let (char_strings, _q) = parse_index(d, top.char_strings_offset)?;
+        let n = char_strings.len();
+        if n == 0 || n > 65535 {
+            return None;
+        }
+        let number_of_glyphs = n as u16;
+        let none = d.split_at(0).0;
+        let charset = match top.charset_offset {
+            Some(offset) => {
+                if offset <= 2 {
+                    Charset { kind: offset as u8, data: none, count: 0 }
+                } else {
+                    parse_charset(d, offset, number_of_glyphs)?
+                }
+            }
+            None => Charset { kind: 0, data: none, count: 0 },
+        };
+        let empty = Index::empty(d);
+        let mut table = Table {
+            data: d,
+            global_subrs: global_subrs,
+            charset: charset,
+            char_strings: char_strings,
+            cid: top.has_ros,
+            local_subrs: empty,
+            fd_array: empty,
+            fd_select: FdSelect { format: 0, data: none },
+        };
+        if top.has_ros {
+            let charset_offset = top.charset_offset?;
+            let fd_array_offset = top.fd_array_offset?;
+            let fd_select_offset = top.fd_select_offset?;
+            if charset_offset <= 2 {
+                return None;
+            }
+            table.fd_array = parse_index(d, fd_array_offset)?.0;
+            let format = u8_at(d, fd_select_offset)?;
+            let q = fd_select_offset + 1;
+            if format == 0 {
+                table.fd_select = FdSelect { format: 0, data: part(d, q, q + number_of_glyphs as usize)? };
+            } else if format == 3 {
+                table.fd_select = FdSelect { format: 3, data: tail(d, q)? };
+            } else {
+                return None;
+            }
+        } else {
+            match top.encoding_offset {
+                Some(offset) => {
+                    if offset > 1 {
+                        encoding_fits(d, offset)?;
+                    }
+                }
+                None => {}
+            }
+            match top.private_dict_range {
+                Some((start, end)) => {
+                    let private = part(d, start, end)?;
+                    match local_subrs_offset(private) {
+                        Some(offset) => {
+                            let subrs = tail(d, start.saturating_add(offset))?;
+                            table.local_subrs = parse_index(subrs, 0)?.0;
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        Some(table)
+    }
+
+    /// The outline of a glyph, appended to `out`, and its bounding box; `None` if the charstring is missing, can't be
+    /// interpreted, has no `endchar`, draws nothing, or its box does not fit `i16`.
+    pub fn outline(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect> {
+        let data = self.char_strings.get(glyph_id as u32)?;
+        let mut ctx = Context {
+            has_width: false,
+            stems_len: 0,
+            has_endchar: false,
+            has_seac: false,
+            glyph_id: glyph_id,
+            local_subrs: if self.cid { None } else { Some(self.local_subrs) },
+        };
+        let mut m = Machine {
+            stack: [0.0; 48],
+            len: 0,
+            x: 0.0,
+            y: 0.0,
+            has_move_to: false,
+            is_first_move_to: true,
+            bbox: RectF::new(),
+        };
+        charstring(self, &mut ctx, data, 0, &mut m, out)?;
+        if !ctx.has_endchar {
+            return None;
+        }
+        if m.bbox.is_default() {
+            return None;
+        }
+        m.bbox.to_rect()
+    }
+
+    /// The local subroutines of a CID font's glyph: through FDSelect, the font DICT and its private DICT.
+    fn cid_local_subrs(&self, glyph_id: u16) -> Option<Index<'a>> {
+        let fd = self.fd_select.font_dict_index(glyph_id)?;
+        let font_dict = self.fd_array.get(fd as u32)?;
+        let (start, end) = font_dict_private(font_dict)?;
+        let private = part(self.data, start, end)?;
+        let offset = local_subrs_offset(private)?;
+        let subrs = tail(self.data, start.saturating_add(offset))?;
+        Some(parse_index(subrs, 0)?.0)
+    }
+}
+
+// ---- Charstrings
+
+/// What the interpreter keeps across subroutines.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    has_width: bool,
+    stems_len: u32,
+    has_endchar: bool,
+    has_seac: bool,
+    glyph_id: u16,
+    local_subrs: Option<Index<'a>>,
+}
+
+/// The arguments, the current point and the bounding box.
+#[derive(Clone, Copy, Drop)]
+struct Machine {
+    stack: [F; 48],
+    len: usize,
+    x: F,
+    y: F,
+    has_move_to: bool,
+    is_first_move_to: bool,
+    bbox: RectF,
+}
+
+impl Machine {
+    fn push(&mut self, n: F) -> Option<()> {
+        if self.len >= 48 {
+            return None;
+        }
+        self.stack[self.len] = n;
+        self.len += 1;
+        Some(())
+    }
+
+    fn at(&self, i: usize) -> F {
+        if i < 48 { self.stack[i] } else { 0.0 }
+    }
+
+    /// How many arguments: `push` keeps it at most 48, which this says to the prover.
+    fn count(&self) -> usize
+        ensures { result ≤ 48 }
+    {
+        if self.len > 48 { 48 } else { self.len }
+    }
+
+    /// The last argument. Every caller has checked that there is one.
+    fn pop(&mut self) -> F {
+        if self.len > 0 {
+            self.len -= 1;
+        }
+        self.at(self.len)
+    }
+
+    fn move_to(&mut self, out: &mut Vec<Segment>) {
+        self.bbox.extend_by(self.x, self.y);
+        out.push(Segment::MoveTo(self.x, self.y));
+    }
+
+    fn line_to(&mut self, out: &mut Vec<Segment>) {
+        self.bbox.extend_by(self.x, self.y);
+        out.push(Segment::LineTo(self.x, self.y));
+    }
+
+    /// A curve through `(x1, y1)` and `(x2, y2)` to the current point.
+    fn curve_to(&mut self, out: &mut Vec<Segment>, x1: F, y1: F, x2: F, y2: F) {
+        self.bbox.extend_by(x1, y1);
+        self.bbox.extend_by(x2, y2);
+        self.bbox.extend_by(self.x, self.y);
+        out.push(Segment::CurveTo(x1, y1, x2, y2, self.x, self.y));
+    }
+
+    fn start_contour(&mut self, out: &mut Vec<Segment>) {
+        if self.is_first_move_to {
+            self.is_first_move_to = false;
+        } else {
+            out.push(Segment::Close);
+        }
+        self.has_move_to = true;
+    }
+
+    /// `rmoveto` (`kind` 0), `hmoveto` (1) or `vmoveto` (2), with its arguments from `i` on.
+    fn moveto(&mut self, out: &mut Vec<Segment>, kind: u8, i: usize) -> Option<()>
+        requires { i ≤ 1 }
+    {
+        let n = if kind == 0 { 2 } else { 1 };
+        if self.len != i + n {
+            return None;
+        }
+        self.start_contour(out);
+        if kind == 0 {
+            self.x = self.x + self.at(i);
+            self.y = self.y + self.at(i + 1);
+        } else if kind == 1 {
+            self.x = self.x + self.at(i);
+        } else {
+            self.y = self.y + self.at(i);
+        }
+        self.move_to(out);
+        self.len = 0;
+        Some(())
+    }
+
+    fn rlineto(&mut self, out: &mut Vec<Segment>) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n % 2 == 1 {
+            return None;
+        }
+        let mut i = 0;
+        while i < n {
+            self.x = self.x + self.at(i);
+            self.y = self.y + self.at(i + 1);
+            self.line_to(out);
+            i += 2;
+        }
+        self.len = 0;
+        Some(())
+    }
+
+    /// `hlineto` (horizontal first) or `vlineto`.
+    fn alternating_lines(&mut self, out: &mut Vec<Segment>, horizontal: bool) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n == 0 {
+            return None;
+        }
+        let mut i = 0;
+        let mut h = horizontal;
+        while i < n {
+            if h {
+                self.x = self.x + self.at(i);
+            } else {
+                self.y = self.y + self.at(i);
+            }
+            i += 1;
+            self.line_to(out);
+            h = !h;
+        }
+        self.len = 0;
+        Some(())
+    }
+
+    /// The curve whose six deltas start at argument `i`.
+    fn curve6(&mut self, out: &mut Vec<Segment>, i: usize)
+        requires { i ≤ 48 }
+    {
+        let x1 = self.x + self.at(i);
+        let y1 = self.y + self.at(i + 1);
+        let x2 = x1 + self.at(i + 2);
+        let y2 = y1 + self.at(i + 3);
+        self.x = x2 + self.at(i + 4);
+        self.y = y2 + self.at(i + 5);
+        self.curve_to(out, x1, y1, x2, y2);
+    }
+
+    fn rrcurveto(&mut self, out: &mut Vec<Segment>) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n % 6 != 0 {
+            return None;
+        }
+        let mut i = 0;
+        while i < n {
+            self.curve6(out, i);
+            i += 6;
+        }
+        self.len = 0;
+        Some(())
+    }
+
+    fn rcurveline(&mut self, out: &mut Vec<Segment>) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n < 8 || (n - 2) % 6 != 0 {
+            return None;
+        }
+        let mut i = 0;
+        while i < n - 2 {
+            self.curve6(out, i);
+            i += 6;
+        }
+        self.x = self.x + self.at(i);
+        self.y = self.y + self.at(i + 1);
+        self.line_to(out);
+        self.len = 0;
+        Some(())
+    }
+
+    fn rlinecurve(&mut self, out: &mut Vec<Segment>) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n < 8 || (n - 6) % 2 == 1 {
+            return None;
+        }
+        let mut i = 0;
+        while i < n - 6 {
+            self.x = self.x + self.at(i);
+            self.y = self.y + self.at(i + 1);
+            self.line_to(out);
+            i += 2;
+        }
+        self.curve6(out, i);
+        self.len = 0;
+        Some(())
+    }
+
+    /// `hhcurveto` (horizontal) or `vvcurveto`.
+    fn straight_curves(&mut self, out: &mut Vec<Segment>, horizontal: bool) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to {
+            return None;
+        }
+        let mut i = 0;
+        if n % 2 == 1 {
+            if horizontal {
+                self.y = self.y + self.at(0);
+            } else {
+                self.x = self.x + self.at(0);
+            }
+            i += 1;
+        }
+        if (n - i) % 4 != 0 {
+            return None;
+        }
+        while i < n {
+            if horizontal {
+                let x1 = self.x + self.at(i);
+                let y1 = self.y;
+                let x2 = x1 + self.at(i + 1);
+                let y2 = y1 + self.at(i + 2);
+                self.x = x2 + self.at(i + 3);
+                self.y = y2;
+                self.curve_to(out, x1, y1, x2, y2);
+            } else {
+                let x1 = self.x;
+                let y1 = self.y + self.at(i);
+                let x2 = x1 + self.at(i + 1);
+                let y2 = y1 + self.at(i + 2);
+                self.x = x2;
+                self.y = y2 + self.at(i + 3);
+                self.curve_to(out, x1, y1, x2, y2);
+            }
+            i += 4;
+        }
+        self.len = 0;
+        Some(())
+    }
+
+    /// `hvcurveto` (horizontal first) or `vhcurveto`: curves that start horizontal and vertical in turn. The crate
+    /// reverses the stack and pops; this reads the arguments first to last, which is the same order.
+    fn alternating_curves(&mut self, out: &mut Vec<Segment>, horizontal: bool) -> Option<()> {
+        let n = self.count();
+        if !self.has_move_to || n < 4 {
+            return None;
+        }
+        let mut i = 0;
+        let mut h = horizontal;
+        while i < n {
+            if n - i < 4 {
+                return None;
+            }
+            let a = self.at(i);
+            let b = self.at(i + 1);
+            let c = self.at(i + 2);
+            let e = self.at(i + 3);
+            i += 4;
+            if h {
+                let x1 = self.x + a;
+                let y1 = self.y;
+                let x2 = x1 + b;
+                let y2 = y1 + c;
+                self.y = y2 + e;
+                self.x = x2;
+                if n - i == 1 {
+                    self.x = self.x + self.at(i);
+                    i += 1;
+                }
+                self.curve_to(out, x1, y1, x2, y2);
+            } else {
+                let x1 = self.x;
+                let y1 = self.y + a;
+                let x2 = x1 + b;
+                let y2 = y1 + c;
+                self.x = x2 + e;
+                self.y = y2;
+                if n - i == 1 {
+                    self.y = self.y + self.at(i);
+                    i += 1;
+                }
+                self.curve_to(out, x1, y1, x2, y2);
+            }
+            h = !h;
+        }
+        self.len = 0;
+        Some(())
+    }
+
+    /// The flexes: `flex` (`kind` 35, 13 arguments), `flex1` (37, 11), `hflex` (34, 7) and `hflex1` (36, 9).
+    fn flex(&mut self, out: &mut Vec<Segment>, kind: u8) -> Option<()> {
+        let n = if kind == 35 {
+            13
+        } else if kind == 37 {
+            11
+        } else if kind == 34 {
+            7
+        } else {
+            9
+        };
+        if !self.has_move_to || self.len != n {
+            return None;
+        }
+        let x0 = self.x;
+        let y0 = self.y;
+        let (dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4, dx5, dy5, x, y) = if kind == 34 {
+            let dx1 = x0 + self.at(0);
+            let dx2 = dx1 + self.at(1);
+            let dy2 = y0 + self.at(2);
+            let dx3 = dx2 + self.at(3);
+            let dx4 = dx3 + self.at(4);
+            let dx5 = dx4 + self.at(5);
+            (dx1, y0, dx2, dy2, dx3, dy2, dx4, dy2, dx5, y0, dx5 + self.at(6), y0)
+        } else if kind == 36 {
+            let dx1 = x0 + self.at(0);
+            let dy1 = y0 + self.at(1);
+            let dx2 = dx1 + self.at(2);
+            let dy2 = dy1 + self.at(3);
+            let dx3 = dx2 + self.at(4);
+            let dx4 = dx3 + self.at(5);
+            let dx5 = dx4 + self.at(6);
+            let dy5 = dy2 + self.at(7);
+            (dx1, dy1, dx2, dy2, dx3, dy2, dx4, dy2, dx5, dy5, dx5 + self.at(8), y0)
+        } else {
+            let dx1 = x0 + self.at(0);
+            let dy1 = y0 + self.at(1);
+            let dx2 = dx1 + self.at(2);
+            let dy2 = dy1 + self.at(3);
+            let dx3 = dx2 + self.at(4);
+            let dy3 = dy2 + self.at(5);
+            let dx4 = dx3 + self.at(6);
+            let dy4 = dy3 + self.at(7);
+            let dx5 = dx4 + self.at(8);
+            let dy5 = dy4 + self.at(9);
+            if kind == 35 {
+                (dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4, dx5, dy5, dx5 + self.at(10), dy5 + self.at(11))
+            } else if (dx5 - x0).abs() > (dy5 - y0).abs() {
+                (dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4, dx5, dy5, dx5 + self.at(10), y0)
+            } else {
+                (dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4, dx5, dy5, x0, dy5 + self.at(10))
+            }
+        };
+        self.x = x;
+        self.y = y;
+        self.bbox.extend_by(dx1, dy1);
+        self.bbox.extend_by(dx2, dy2);
+        self.bbox.extend_by(dx3, dy3);
+        out.push(Segment::CurveTo(dx1, dy1, dx2, dy2, dx3, dy3));
+        self.curve_to(out, dx4, dy4, dx5, dy5);
+        self.len = 0;
+        Some(())
+    }
+}
+
+/// The subroutine bias for an INDEX of `len` items.
+fn bias(len: u32) -> i32 {
+    if len < 1240 {
+        107
+    } else if len < 33900 {
+        1131
+    } else {
+        32768
+    }
+}
+
+/// A subroutine number from the stack, plus the bias, if the sum is a whole `u32` within `i32`.
+fn subroutine(n: F, bias: i32) -> Option<u32> {
+    let i = to_i32(n)?;
+    let s = i as i64 + bias as i64;
+    if s < 0 || s > 2147483647 { None } else { Some(s as u32) }
+}
+
+/// The crate's `_parse_char_string`: one charstring, which may call subroutines and `seac` accents one level deeper.
+fn charstring<'a>(
+    table: &Table<'a>,
+    ctx: &mut Context<'a>,
+    data: &[u8],
+    depth: u8,
+    m: &mut Machine,
+    out: &mut Vec<Segment>,
+) -> Option<()> {
+    let mut s: usize = 0;
+    while s < data.len() {
+        let op = data[s];
+        s += 1;
+        if op == 0 || op == 2 || op == 9 || op == 13 || op == 15 || op == 16 || op == 17 {
+            return None;
+        } else if op == 1 || op == 3 || op == 18 || op == 23 {
+            let k = m.count();
+            let len = if k % 2 == 1 && !ctx.has_width {
+                ctx.has_width = true;
+                k - 1
+            } else {
+                k
+            };
+            ctx.stems_len = ctx.stems_len.wrapping_add(len as u32 / 2);
+            m.len = 0;
+        } else if op == 4 {
+            let mut i = 0;
+            if m.len == 2 {
+                i += 1;
+                ctx.has_width = true;
+            }
+            m.moveto(out, 2, i)?;
+        } else if op == 5 {
+            m.rlineto(out)?;
+        } else if op == 6 {
+            m.alternating_lines(out, true)?;
+        } else if op == 7 {
+            m.alternating_lines(out, false)?;
+        } else if op == 8 {
+            m.rrcurveto(out)?;
+        } else if op == 10 || op == 29 {
+            if m.len == 0 {
+                return None;
+            }
+            if depth >= STACK_LIMIT {
+                return None;
+            }
+            let subrs = if op == 10 {
+                if ctx.local_subrs.is_none() && table.cid {
+                    ctx.local_subrs = table.cid_local_subrs(ctx.glyph_id);
+                }
+                ctx.local_subrs?
+            } else {
+                table.global_subrs
+            };
+            let index = subroutine(m.pop(), bias(subrs.len()))?;
+            let sub = subrs.get(index)?;
+            charstring(table, ctx, sub, depth + 1, m, out)?;
+            if ctx.has_endchar && !ctx.has_seac {
+                if s < data.len() {
+                    return None;
+                }
+                return Some(());
+            }
+        } else if op == 11 {
+            return Some(());
+        } else if op == 12 {
+            let op2 = u8_at(data, s)?;
+            s += 1;
+            if op2 >= 34 && op2 <= 37 {
+                m.flex(out, op2)?;
+            } else {
+                return None;
+            }
+        } else if op == 14 {
+            if m.len == 4 || (!ctx.has_width && m.len == 5) {
+                let accent = seac_glyph(&table.charset, m.pop())?;
+                let base = seac_glyph(&table.charset, m.pop())?;
+                let dy = m.pop();
+                let dx = m.pop();
+                if !ctx.has_width && m.len > 0 {
+                    ctx.has_width = true;
+                    m.pop();
+                }
+                ctx.has_seac = true;
+                if depth >= STACK_LIMIT {
+                    return None;
+                }
+                let base_data = table.char_strings.get(base as u32)?;
+                charstring(table, ctx, base_data, depth + 1, m, out)?;
+                m.x = dx;
+                m.y = dy;
+                let accent_data = table.char_strings.get(accent as u32)?;
+                charstring(table, ctx, accent_data, depth + 1, m, out)?;
+            } else if m.len == 1 && !ctx.has_width {
+                ctx.has_width = true;
+                m.pop();
+            }
+            if !m.is_first_move_to {
+                m.is_first_move_to = true;
+                out.push(Segment::Close);
+            }
+            if s < data.len() {
+                return None;
+            }
+            ctx.has_endchar = true;
+            return Some(());
+        } else if op == 19 || op == 20 {
+            let mut len = m.count();
+            m.len = 0;
+            if len % 2 == 1 {
+                len -= 1;
+                ctx.has_width = true;
+            }
+            ctx.stems_len = ctx.stems_len.wrapping_add(len as u32 / 2);
+            let skip = (ctx.stems_len.wrapping_add(7) / 8) as usize;
+            if skip >= data.len() - s {
+                return Some(());
+            }
+            s += skip;
+        } else if op == 21 {
+            let mut i = 0;
+            if m.len == 3 {
+                i += 1;
+                ctx.has_width = true;
+            }
+            m.moveto(out, 0, i)?;
+        } else if op == 22 {
+            let mut i = 0;
+            if m.len == 2 {
+                i += 1;
+                ctx.has_width = true;
+            }
+            m.moveto(out, 1, i)?;
+        } else if op == 24 {
+            m.rcurveline(out)?;
+        } else if op == 25 {
+            m.rlinecurve(out)?;
+        } else if op == 26 {
+            m.straight_curves(out, false)?;
+        } else if op == 27 {
+            m.straight_curves(out, true)?;
+        } else if op == 28 {
+            let n = i16_at(data, s)?;
+            s += 2;
+            m.push(of16(n))?;
+        } else if op == 30 {
+            m.alternating_curves(out, false)?;
+        } else if op == 31 {
+            m.alternating_curves(out, true)?;
+        } else if op <= 246 {
+            m.push(of16(op as i16 - 139))?;
+        } else if op <= 250 {
+            let b1 = u8_at(data, s)? as i16;
+            s += 1;
+            m.push(of16((op as i16 - 247) * 256 + b1 + 108))?;
+        } else if op <= 254 {
+            let b1 = u8_at(data, s)? as i16;
+            s += 1;
+            m.push(of16(0 - (op as i16 - 251) * 256 - b1 - 108))?;
+        } else {
+            let n = u32_at(data, s)?.cast_signed();
+            s += 4;
+            let q: F = 65536.0;
+            m.push(of32(n) / q)?;
+        }
+    }
+    Some(())
+}

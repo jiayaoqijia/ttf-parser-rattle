@@ -1,0 +1,78 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//! Reads a font: its size, a few names, the glyph of `A` with its advance and outline, and the advance of a glyph past
+//! the last long metric, whose contract a lemma proves. `example FONT`.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.ttf_parser.specs use be16 };
+
+use ttf_parser::face::Hmtx;
+
+/// The advance of a glyph past the last long metric of `hmtx`. The contract says that it is the advance of the last
+/// long metric, which the lemma `advance-past-last` gives from the contract of `Hmtx::advance`.
+#[total]
+pub fn tail_advance(h: &Hmtx, glyph: u16) -> Option<u16>
+    requires { h.now.metrics ≤ glyph }
+    requires { glyph < h.now.total }
+    ensures { result ≡ be16 h.now.data.now (4 * h.now.metrics - 4) }
+{
+    h.advance(glyph)
+}
+
+/// Reading and printing, in Rust's dialect: like any Rust, it is checked to be free of undefined behaviour.
+mod show {
+    #![dialect(Rust)]
+    use ttf_parser::{Face, Segment};
+
+    #[unconfined]
+    pub fn read(path: &str) {
+        let bytes = std::fs::read(path).unwrap();
+        let face = Face::parse(&bytes, 0).unwrap();
+        println!("{}: {} bytes, {} glyphs, {} units to the em", path, bytes.len(), face.number_of_glyphs(), face.units_per_em());
+        println!("ascender {}, descender {}, line gap {}", face.ascender(), face.descender(), face.line_gap());
+        let names = face.names();
+        let mut i = 0;
+        while i < names.len() {
+            if let Some(name) = names.get(i) {
+                if name.platform_id == 3 && (name.name_id == 1 || name.name_id == 4) {
+                    let mut text = String::new();
+                    let mut k = 0;
+                    while k + 1 < name.name.len() {
+                        let c = name.name[k] as u32 * 256 + name.name[k + 1] as u32;
+                        text.push(char::from_u32(c).unwrap_or('?'));
+                        k += 2;
+                    }
+                    println!("name {}: {}", name.name_id, text);
+                }
+            }
+            i += 1;
+        }
+        if let Some(g) = face.glyph_index('A') {
+            let mut out = Vec::new();
+            let bbox = face.outline_glyph(g, &mut out).unwrap();
+            let curves = out.iter().filter(|s| matches!(s, Segment::QuadTo(..) | Segment::CurveTo(..))).count();
+            println!("'A' is glyph {}, advance {:?}, {} segments of which {} curves, box {} {} {} {}", g,
+                face.glyph_hor_advance(g), out.len(), curves, bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max);
+        }
+        if let Some(h) = face.hmtx {
+            if h.metrics < h.total {
+                let last = h.total - 1;
+                println!("glyph {} is past the last long metric, {}: its advance is that of the last, {:?}",
+                    last, h.metrics - 1, super::tail_advance(&h, last));
+            } else {
+                println!("every glyph has a long metric of its own");
+            }
+        }
+    }
+}
+
+#[unconfined]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        println!("usage: example FONT");
+        return;
+    }
+    show::read(&args[1]);
+}

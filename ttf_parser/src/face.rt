@@ -1,0 +1,627 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A font face: the table directory, the tables that `Face::parse` requires (`head`, `hhea`, `maxp`) and those it
+//! reads when they are there.
+
+use crate::bytes::{fits, i16_at, i16_or0, u16_at, u16_or0, u32_at};
+use crate::cff;
+use crate::cmap;
+use crate::glyf::{Glyf, Loca};
+use crate::kern;
+use crate::names::Names;
+use crate::outline::{Rect, Segment};
+
+/// Why a face can't be read, in the order in which `Face::parse` finds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub enum FaceParsingError {
+    /// The directory, or the collection's list of faces, is cut short.
+    MalformedFont,
+    /// The data starts with none of `00010000`, `true`, `OTTO` or `ttcf`.
+    UnknownMagic,
+    /// A collection has no face of this index, or a single face was asked for an index other than 0.
+    FaceIndexOutOfBounds,
+    NoHeadTable,
+    NoHheaTable,
+    NoMaxpTable,
+}
+
+/// What the magic number says.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+enum Magic {
+    TrueType,
+    OpenType,
+    FontCollection,
+}
+
+fn magic(d: &[u8], p: usize) -> Option<Magic> {
+    let m = u32_at(d, p)?;
+    if m == 0x00010000 || m == 0x74727565 {
+        Some(Magic::TrueType)
+    } else if m == 0x4F54544F {
+        Some(Magic::OpenType)
+    } else if m == 0x74746366 {
+        Some(Magic::FontCollection)
+    } else {
+        None
+    }
+}
+
+/// The table directory of one face: where its 16-byte records start, and how many there are.
+#[derive(Clone, Copy)]
+pub struct RawFace<'a> {
+    pub data: &'a [u8],
+    records: usize,
+    count: u16,
+}
+
+impl<'a> RawFace<'a> {
+    /// The directory of face `index`: of a collection, or of a single face if `index` is 0.
+    pub fn parse(data: &'a [u8], index: u32) -> Result<RawFace<'a>, FaceParsingError> {
+        let first = match magic(data, 0) {
+            Some(m) => m,
+            None => return Err(FaceParsingError::UnknownMagic),
+        };
+        let mut p = 4;
+        if first == Magic::FontCollection {
+            let faces = match u32_at(data, 8) {
+                Some(n) => n,
+                None => return Err(FaceParsingError::MalformedFont),
+            };
+            if !fits(data, 12, 4 * faces as usize) {
+                return Err(FaceParsingError::MalformedFont);
+            }
+            if index >= faces {
+                return Err(FaceParsingError::FaceIndexOutOfBounds);
+            }
+            let offset = match u32_at(data, 12 + 4 * index as usize) {
+                Some(o) => o as usize,
+                None => return Err(FaceParsingError::MalformedFont),
+            };
+            let here = 12 + 4 * faces as usize;
+            if offset < here || offset > data.len() {
+                return Err(FaceParsingError::MalformedFont);
+            }
+            match magic(data, offset) {
+                Some(Magic::FontCollection) => return Err(FaceParsingError::UnknownMagic),
+                Some(_) => {}
+                None => return Err(FaceParsingError::UnknownMagic),
+            }
+            p = offset + 4;
+        } else if index != 0 {
+            return Err(FaceParsingError::FaceIndexOutOfBounds);
+        }
+        let count = match u16_at(data, p) {
+            Some(n) => n,
+            None => return Err(FaceParsingError::MalformedFont),
+        };
+        if !fits(data, p + 8, 16 * count as usize) {
+            return Err(FaceParsingError::MalformedFont);
+        }
+        Ok(RawFace { data: data, records: p + 8, count: count })
+    }
+
+    /// The tag of record `i`.
+    fn tag(&self, i: u16) -> u32 {
+        match u32_at(self.data, self.records.saturating_add(16 * i as usize)) {
+            Some(t) => t,
+            None => 0,
+        }
+    }
+
+    /// The bytes of record `i`, if its offset and length stay in the data.
+    fn bytes(&self, i: u16) -> Option<&'a [u8]> {
+        let r = self.records.saturating_add(16 * i as usize);
+        let offset = u32_at(self.data, r.saturating_add(8))? as usize;
+        let length = u32_at(self.data, r.saturating_add(12))? as usize;
+        let end = offset + length;
+        if end > self.data.len() {
+            return None;
+        }
+        Some(self.data.split_at(end).0.split_at(offset).1)
+    }
+
+    /// The table with this tag, found by the crate's binary search over the records, which are sorted by tag.
+    pub fn table(&self, tag: u32) -> Option<&'a [u8]> {
+        let n = self.count as usize;
+        let mut size = n;
+        if size == 0 {
+            return None;
+        }
+        let mut base: usize = 0;
+        while size > 1 {
+            let half = size / 2;
+            let mid = base + half;
+            if self.tag(mid as u16) <= tag {
+                base = mid;
+            }
+            size -= half;
+        }
+        if self.tag(base as u16) == tag { self.bytes(base as u16) } else { None }
+    }
+}
+
+/// The tables that a face reads, each the bytes of its record; a later record of the same tag wins, as in the crate.
+#[derive(Clone, Copy)]
+struct RawTables<'a> {
+    head: &'a [u8],
+    hhea: &'a [u8],
+    maxp: &'a [u8],
+    hmtx: Option<&'a [u8]>,
+    loca: Option<&'a [u8]>,
+    glyf: Option<&'a [u8]>,
+    cmap: Option<&'a [u8]>,
+    os2: Option<&'a [u8]>,
+    name: Option<&'a [u8]>,
+    kern: Option<&'a [u8]>,
+    cff: Option<&'a [u8]>,
+}
+
+fn collect<'a>(raw: &RawFace<'a>) -> RawTables<'a> {
+    let empty: &'a [u8] = raw.data.split_at(0).0;
+    let mut t = RawTables {
+        head: empty,
+        hhea: empty,
+        maxp: empty,
+        hmtx: None,
+        loca: None,
+        glyf: None,
+        cmap: None,
+        os2: None,
+        name: None,
+        kern: None,
+        cff: None,
+    };
+    let n = raw.count;
+    let mut i: u16 = 0;
+    while i < n {
+        let r = raw.records.saturating_add(16 * i as usize);
+        let offset = match u32_at(raw.data, r.saturating_add(8)) { Some(o) => o as usize, None => 0 };
+        let length = match u32_at(raw.data, r.saturating_add(12)) { Some(l) => l as usize, None => 0 };
+        let end = offset + length;
+        let bytes = if end <= raw.data.len() { Some(raw.data.split_at(end).0.split_at(offset).1) } else { None };
+        let g = raw.tag(i);
+        if g == 0x68656164 /* head */ {
+            t.head = match bytes { Some(b) => b, None => empty };
+        } else if g == 0x68686561 /* hhea */ {
+            t.hhea = match bytes { Some(b) => b, None => empty };
+        } else if g == 0x6D617870 /* maxp */ {
+            t.maxp = match bytes { Some(b) => b, None => empty };
+        } else if g == 0x686D7478 /* hmtx */ {
+            t.hmtx = bytes;
+        } else if g == 0x6C6F6361 /* loca */ {
+            t.loca = bytes;
+        } else if g == 0x676C7966 /* glyf */ {
+            t.glyf = bytes;
+        } else if g == 0x636D6170 /* cmap */ {
+            t.cmap = bytes;
+        } else if g == 0x4F532F32 /* OS/2 */ {
+            t.os2 = bytes;
+        } else if g == 0x6E616D65 /* name */ {
+            t.name = bytes;
+        } else if g == 0x6B65726E /* kern */ {
+            t.kern = bytes;
+        } else if g == 0x43464620 /* CFF */ {
+            t.cff = bytes;
+        }
+        i += 1;
+    }
+    t
+}
+
+/// What `head` holds that a face uses.
+#[derive(Clone, Copy, Drop)]
+pub struct Head {
+    pub units_per_em: u16,
+    pub global_bbox: Rect,
+    pub long_loca: bool,
+}
+
+fn head(d: &[u8]) -> Option<Head> {
+    if d.len() < 54 {
+        return None;
+    }
+    let units_per_em = u16_at(d, 18)?;
+    let x_min = i16_at(d, 36)?;
+    let y_min = i16_at(d, 38)?;
+    let x_max = i16_at(d, 40)?;
+    let y_max = i16_at(d, 42)?;
+    let format = u16_at(d, 50)?;
+    if units_per_em < 16 || units_per_em > 16384 {
+        return None;
+    }
+    let long_loca = if format == 0 {
+        false
+    } else if format == 1 {
+        true
+    } else {
+        return None;
+    };
+    Some(Head {
+        units_per_em: units_per_em,
+        global_bbox: Rect { x_min: x_min, y_min: y_min, x_max: x_max, y_max: y_max },
+        long_loca: long_loca,
+    })
+}
+
+/// What `hhea` holds that a face uses.
+#[derive(Clone, Copy, Drop)]
+pub struct Hhea {
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub number_of_metrics: u16,
+}
+
+fn hhea(d: &[u8]) -> Option<Hhea> {
+    if d.len() < 36 {
+        return None;
+    }
+    Some(Hhea {
+        ascender: i16_at(d, 4)?,
+        descender: i16_at(d, 6)?,
+        line_gap: i16_at(d, 8)?,
+        number_of_metrics: u16_at(d, 34)?,
+    })
+}
+
+/// The number of glyphs from `maxp`, of version 0.5 or 1.0; it is not 0.
+fn maxp(d: &[u8]) -> Option<u16> {
+    let version = u32_at(d, 0)?;
+    if version != 0x00005000 && version != 0x00010000 {
+        return None;
+    }
+    let n = u16_at(d, 4)?;
+    if n == 0 { None } else { Some(n) }
+}
+
+/// The horizontal metrics: `metrics` pairs of advance and side bearing, then `bearings` side bearings alone.
+#[derive(Clone, Copy)]
+pub struct Hmtx<'a> {
+    pub data: &'a [u8],
+    /// How many long metrics, advance and side bearing.
+    pub metrics: u16,
+    pub bearings: u16,
+    /// Glyphs beyond this have no advance.
+    pub total: u16,
+}
+
+impl<'a> Hmtx<'a> {
+    /// The table, if it holds all `number_of_metrics` pairs and that number is not 0.
+    pub fn parse(number_of_metrics: u16, number_of_glyphs: u16, data: &'a [u8]) -> Option<Hmtx<'a>> {
+        if number_of_metrics == 0 {
+            return None;
+        }
+        if !fits(data, 0, 4 * number_of_metrics as usize) {
+            return None;
+        }
+        let mut total = number_of_metrics;
+        let mut bearings = 0;
+        if number_of_glyphs >= number_of_metrics {
+            let count = number_of_glyphs - number_of_metrics;
+            total = number_of_glyphs;
+            if fits(data, 4 * number_of_metrics as usize, 2 * count as usize) {
+                bearings = count;
+            }
+        }
+        Some(Hmtx { data: data, metrics: number_of_metrics, bearings: bearings, total: total })
+    }
+
+    /// The advance of a glyph: its own, or past the last pair, that of the last pair.
+    pub fn advance(&self, glyph_id: u16) -> Option<u16>
+        ensures { result ≡ specs.hmtx_advance self.now.data.now self.now.metrics self.now.total glyph_id }
+    {
+        if glyph_id >= self.total {
+            return None;
+        }
+        if glyph_id < self.metrics {
+            u16_at(self.data, 4 * glyph_id as usize)
+        } else {
+            u16_at(self.data, (4 * self.metrics as usize).saturating_sub(4))
+        }
+    }
+
+    /// The side bearing of a glyph: of its pair, or from the bearings that follow the pairs.
+    pub fn side_bearing(&self, glyph_id: u16) -> Option<i16> {
+        if glyph_id < self.metrics {
+            i16_at(self.data, 4 * glyph_id as usize + 2)
+        } else if glyph_id - self.metrics < self.bearings {
+            i16_at(self.data, 4 * self.metrics as usize + 2 * (glyph_id - self.metrics) as usize)
+        } else {
+            None
+        }
+    }
+}
+
+/// The OS/2 table, if it is as long as its version requires.
+#[derive(Clone, Copy)]
+pub struct Os2<'a> {
+    data: &'a [u8],
+    version: u16,
+}
+
+fn os2(d: &[u8]) -> Option<Os2> {
+    let version = u16_at(d, 0)?;
+    let len = if version == 0 {
+        78
+    } else if version == 1 {
+        86
+    } else if version <= 4 {
+        96
+    } else if version == 5 {
+        100
+    } else {
+        return None;
+    };
+    if d.len() < len {
+        return None;
+    }
+    Some(Os2 { data: d, version: version })
+}
+
+impl<'a> Os2<'a> {
+    fn use_typographic_metrics(&self) -> bool {
+        self.version >= 4 && u16_or0(self.data, 62) & 128 != 0
+    }
+    fn typographic_ascender(&self) -> i16 {
+        i16_or0(self.data, 68)
+    }
+    fn typographic_descender(&self) -> i16 {
+        i16_or0(self.data, 70)
+    }
+    fn typographic_line_gap(&self) -> i16 {
+        i16_or0(self.data, 72)
+    }
+    fn windows_ascender(&self) -> i16 {
+        i16_or0(self.data, 74)
+    }
+    fn windows_descender(&self) -> i16 {
+        i16_or0(self.data, 76).wrapping_neg()
+    }
+    fn x_height(&self) -> Option<i16> {
+        if self.version < 2 { None } else { i16_at(self.data, 86) }
+    }
+    fn capital_height(&self) -> Option<i16> {
+        if self.version < 2 { None } else { i16_at(self.data, 88) }
+    }
+}
+
+/// A font face, as `ttf_parser::Face`.
+#[derive(Clone, Copy)]
+pub struct Face<'a> {
+    pub raw_face: RawFace<'a>,
+    pub head: Head,
+    pub hhea: Hhea,
+    number_of_glyphs: u16,
+    /// Horizontal metrics, if the face has `hmtx` and `hhea` agrees with it.
+    pub hmtx: Option<Hmtx<'a>>,
+    glyf: Option<Glyf<'a>>,
+    cmap: Option<cmap::Table<'a>>,
+    os2: Option<Os2<'a>>,
+    names: Names<'a>,
+    pub kern: Option<kern::Table<'a>>,
+    cff: Option<cff::Table<'a>>,
+}
+
+impl<'a> Face<'a> {
+    /// Reads face `index` of `data`. `head`, `hhea` and `maxp` must be there and readable; every other table is used
+    /// if it can be read, and left out otherwise.
+    pub fn parse(data: &'a [u8], index: u32) -> Result<Face<'a>, FaceParsingError> {
+        let raw_face = RawFace::parse(data, index)?;
+        let t = collect(&raw_face);
+        let head = match head(t.head) {
+            Some(h) => h,
+            None => return Err(FaceParsingError::NoHeadTable),
+        };
+        let hhea = match hhea(t.hhea) {
+            Some(h) => h,
+            None => return Err(FaceParsingError::NoHheaTable),
+        };
+        let number_of_glyphs = match maxp(t.maxp) {
+            Some(n) => n,
+            None => return Err(FaceParsingError::NoMaxpTable),
+        };
+        let hmtx = match t.hmtx {
+            Some(d) => Hmtx::parse(hhea.number_of_metrics, number_of_glyphs, d),
+            None => None,
+        };
+        let loca = match t.loca {
+            Some(d) => Loca::parse(number_of_glyphs, head.long_loca, d),
+            None => None,
+        };
+        let glyf = match (loca, t.glyf) {
+            (Some(l), Some(d)) => Some(Glyf { data: d, loca: l }),
+            _ => None,
+        };
+        let cmap = match t.cmap {
+            Some(d) => cmap::Table::parse(d),
+            None => None,
+        };
+        let os2 = match t.os2 {
+            Some(d) => os2(d),
+            None => None,
+        };
+        let names = match t.name {
+            Some(d) => Names::parse(d),
+            None => Names::empty(),
+        };
+        let kern = match t.kern {
+            Some(d) => kern::Table::parse(d),
+            None => None,
+        };
+        let cff = match t.cff {
+            Some(d) => cff::Table::parse(d),
+            None => None,
+        };
+        Ok(Face {
+            raw_face: raw_face,
+            head: head,
+            hhea: hhea,
+            number_of_glyphs: number_of_glyphs,
+            hmtx: hmtx,
+            glyf: glyf,
+            cmap: cmap,
+            os2: os2,
+            names: names,
+            kern: kern,
+            cff: cff,
+        })
+    }
+
+    pub fn number_of_glyphs(&self) -> u16 {
+        self.number_of_glyphs
+    }
+
+    pub fn units_per_em(&self) -> u16 {
+        self.head.units_per_em
+    }
+
+    pub fn global_bounding_box(&self) -> Rect {
+        self.head.global_bbox
+    }
+
+    pub fn names(&self) -> Names<'a> {
+        self.names
+    }
+
+    /// The glyph of a character: from the first Unicode subtable that maps it. A record that can't be read ends the
+    /// search, as in the crate.
+    pub fn glyph_index(&self, code_point: char) -> Option<u16> {
+        let table = self.cmap?;
+        let c = code_point as u32;
+        let n = table.len();
+        let mut i: u16 = 0;
+        while i < n {
+            let sub = table.get(i)?;
+            if sub.is_unicode() {
+                match sub.glyph_index(c) {
+                    Some(g) => return Some(g),
+                    None => {}
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// The advance of a glyph, by the rule of `hmtx`.
+    pub fn glyph_hor_advance(&self, glyph_id: u16) -> Option<u16>
+        ensures some { (h : _) → self.now.hmtx ≡ Some h → result ≡ specs.hmtx_advance h.data.now h.metrics h.total glyph_id }
+        ensures none { self.now.hmtx ≡ None → result ≡ None }
+    {
+        self.hmtx?.advance(glyph_id)
+    }
+
+    pub fn glyph_hor_side_bearing(&self, glyph_id: u16) -> Option<i16> {
+        self.hmtx?.side_bearing(glyph_id)
+    }
+
+    /// The outline of a glyph, from `glyf` or else from `CFF `, appended to `out`; and its bounding box.
+    pub fn outline_glyph(&self, glyph_id: u16, out: &mut Vec<Segment>) -> Option<Rect> {
+        match self.glyf {
+            Some(g) => g.outline(glyph_id, out),
+            None => match self.cff {
+                Some(c) => c.outline(glyph_id, out),
+                None => None,
+            },
+        }
+    }
+
+    pub fn ascender(&self) -> i16 {
+        match self.os2 {
+            Some(os) => {
+                if os.use_typographic_metrics() {
+                    return os.typographic_ascender();
+                }
+            }
+            None => {}
+        }
+        let mut value = self.hhea.ascender;
+        if value == 0 {
+            match self.os2 {
+                Some(os) => {
+                    value = os.typographic_ascender();
+                    if value == 0 {
+                        value = os.windows_ascender();
+                    }
+                }
+                None => {}
+            }
+        }
+        value
+    }
+
+    pub fn descender(&self) -> i16 {
+        match self.os2 {
+            Some(os) => {
+                if os.use_typographic_metrics() {
+                    return os.typographic_descender();
+                }
+            }
+            None => {}
+        }
+        let mut value = self.hhea.descender;
+        if value == 0 {
+            match self.os2 {
+                Some(os) => {
+                    value = os.typographic_descender();
+                    if value == 0 {
+                        value = os.windows_descender();
+                    }
+                }
+                None => {}
+            }
+        }
+        value
+    }
+
+    /// Ascender less descender, wrapping as the crate's release build does.
+    pub fn height(&self) -> i16 {
+        self.ascender().wrapping_sub(self.descender())
+    }
+
+    pub fn line_gap(&self) -> i16 {
+        match self.os2 {
+            Some(os) => {
+                if os.use_typographic_metrics() {
+                    return os.typographic_line_gap();
+                }
+            }
+            None => {}
+        }
+        let mut value = self.hhea.line_gap;
+        if self.hhea.ascender == 0 || self.hhea.descender == 0 {
+            match self.os2 {
+                Some(os) => {
+                    if os.typographic_ascender() != 0 || os.typographic_descender() != 0 {
+                        value = os.typographic_line_gap();
+                    } else {
+                        value = 0;
+                    }
+                }
+                None => {}
+            }
+        }
+        value
+    }
+
+    pub fn typographic_ascender(&self) -> Option<i16> {
+        Some(self.os2?.typographic_ascender())
+    }
+
+    pub fn typographic_descender(&self) -> Option<i16> {
+        Some(self.os2?.typographic_descender())
+    }
+
+    pub fn typographic_line_gap(&self) -> Option<i16> {
+        Some(self.os2?.typographic_line_gap())
+    }
+
+    pub fn x_height(&self) -> Option<i16> {
+        self.os2?.x_height()
+    }
+
+    pub fn capital_height(&self) -> Option<i16> {
+        self.os2?.capital_height()
+    }
+}

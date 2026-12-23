@@ -1,0 +1,38 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Big-endian numbers in a list of bytes.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, leb, length, ltb, pos, ℕ, ℤ, ◌*◌, ◌+◌, ◌-ℤ◌, ◌<◌
+from native.List use get_or
+
+-- The byte at `i`, or 0 past the end.
+abbrev pub at : List ℕ → ℕ → ℕ
+at d i = get_or d i 0
+
+-- The byte at `p`, if there is one.
+abbrev pub byte_at : List ℕ → ℕ → Option ℕ
+byte_at d p = cond (ltb p (length d)) (Some (at d p)) None
+
+-- The two bytes at `p`, high first, if both are there.
+abbrev pub be16 : List ℕ → ℕ → Option ℕ
+be16 d p = cond (leb (p + 2) (length d)) (Some (at d p * 256 + at d (p + 1))) None
+
+-- The four bytes at `p`, high first, if all are there.
+abbrev pub be32 : List ℕ → ℕ → Option ℕ
+be32 d p =
+  cond (leb (p + 4) (length d))
+    (Some (at d p * 16777216 + at d (p + 1) * 65536 + at d (p + 2) * 256 + at d (p + 3))) None
+
+-- A 16-bit word as a signed number.
+abbrev pub signed16 : ℕ → ℤ
+signed16 n = cond (ltb n 32768) (pos n) (pos n -ℤ pos 65536)
+
+abbrev pub opt_signed16 : Option ℕ → Option ℤ
+opt_signed16 (Some n) = Some (signed16 n)
+opt_signed16 None = None
+
+abbrev pub or0 : Option ℕ → ℕ
+or0 (Some n) = n
+or0 None = 0

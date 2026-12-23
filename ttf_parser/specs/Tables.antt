@@ -1,0 +1,65 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The rule of `hmtx`, and what a format 12 lookup may give.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, eqb, leb, length, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.ttf_parser.specs.Bytes use be16, be32, or0
+
+-- The advance of glyph `g` in `hmtx` bytes `d` with `metrics` long metrics, for `total` glyphs: its own advance, or
+-- past the last long metric, the advance of that last one.
+abbrev pub hmtx_advance : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+hmtx_advance d metrics total g =
+  cond (ltb g total) (cond (ltb g metrics) (be16 d (4 * g)) (be16 d (4 * metrics - 4))) None
+
+-- The start, end and first glyph of group `j` of a format 12 subtable.
+abbrev pub group_start : List ℕ → ℕ → ℕ
+group_start d j = or0 (be32 d (16 + 12 * j))
+
+abbrev pub group_end : List ℕ → ℕ → ℕ
+group_end d j = or0 (be32 d (20 + 12 * j))
+
+abbrev pub group_glyph : List ℕ → ℕ → ℕ
+group_glyph d j = or0 (be32 d (24 + 12 * j))
+
+-- Glyph `g` is what group `j`, one of the first `count`, gives code point `c`: the group holds `c`, and `g` is the
+-- group's first glyph plus how far `c` is from its start.
+abbrev pub in_group : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+in_group d count c g j =
+  (j < count) × (be32 d (24 + 12 * j) ≡ Some (group_glyph d j)) × (group_start d j ≤ c) × (c ≤ group_end d j)
+  × (g ≡ group_glyph d j + c - group_start d j)
+
+-- The fields of segment `i` of a format 4 subtable with `n` segments: its end, start, delta and range offset.
+abbrev pub seg_end : List ℕ → ℕ → ℕ → ℕ
+seg_end d n i = or0 (be16 d (14 + 2 * i))
+
+abbrev pub seg_start : List ℕ → ℕ → ℕ → ℕ
+seg_start d n i = or0 (be16 d (16 + 2 * n + 2 * i))
+
+-- The glyph of a value read through the range offset: 0 maps nothing, and no glyph of 32768 or more comes out.
+abbrev pub through_range : Option ℕ → ℕ → Option ℕ
+through_range None delta = None
+through_range (Some v) delta =
+  cond (eqb v 0) None (cond (ltb ((v + delta) % 65536) 32768) (Some ((v + delta) % 65536)) None)
+
+-- The glyph that segment `i` gives code point `c`, from the segment's range offset `r` and delta, when both can be
+-- read, as the crate computes it: by the delta alone when `r` is 0, nothing when it is 65535, else through the glyph
+-- array, at a position taken modulo 65536.
+abbrev pub seg_glyph_at : List ℕ → ℕ → ℕ → ℕ → Option ℕ → Option ℕ → Option ℕ
+seg_glyph_at d n i c None _ = None
+seg_glyph_at d n i c (Some r) None = None
+seg_glyph_at d n i c (Some r) (Some delta) =
+  cond (eqb r 0) (Some ((c + delta) % 65536))
+    (cond (eqb r 65535) None
+      (cond (ltb 65535 ((c - seg_start d n i) * 2)) None
+        (through_range
+          (be16 d (((((16 + 6 * n + 2 * i) % 65536) + (c - seg_start d n i) * 2) % 65536 + r) % 65536)) delta)))
+
+abbrev pub seg_glyph : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+seg_glyph d n i c = seg_glyph_at d n i c (be16 d (16 + 6 * n + 2 * i)) (be16 d (16 + 4 * n + 2 * i))
+
+-- Glyph `g` is what segment `i`, one of the first `n`, gives code point `c`.
+abbrev pub in_segment : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+in_segment d n c g i =
+  (i < n) × (seg_start d n i ≤ c) × (c ≤ seg_end d n i) × (seg_glyph d n i c ≡ Some g)

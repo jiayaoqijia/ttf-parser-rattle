@@ -1,0 +1,136 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What an outline is made of: segments, a bounding box and the transform of a component.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+/// A float as the crate computes it, IEEE `binary32`; a NaN is possible and has no precondition.
+pub type F = MaybeNan<f32>;
+
+/// One step of an outline, in font units.
+#[derive(Clone, Copy, Drop)]
+pub enum Segment {
+    MoveTo(F, F),
+    LineTo(F, F),
+    QuadTo(F, F, F, F),
+    CurveTo(F, F, F, F, F, F),
+    Close,
+}
+
+/// A rectangle of whole font units.
+#[derive(Clone, Copy, Drop)]
+pub struct Rect {
+    pub x_min: i16,
+    pub y_min: i16,
+    pub x_max: i16,
+    pub y_max: i16,
+}
+
+/// The float of an `i16`.
+#[inline]
+pub fn of16(x: i16) -> F {
+    x.cast()
+}
+
+/// The float of an `i32`, rounded to the nearest.
+#[inline]
+pub fn of32(x: i32) -> F {
+    x.cast()
+}
+
+/// The largest finite `f32`.
+pub fn f32_max() -> F {
+    MaybeNan::<f32>::new(f32::MAX)
+}
+
+/// The smallest finite `f32`.
+pub fn f32_min() -> F {
+    MaybeNan::<f32>::new(f32::MIN)
+}
+
+/// The crate's `i16::try_num_from(f32)`: in `[i32::MIN, i32::MAX + 1)` it drops the fraction, and the result has to
+/// be an `i16`.
+pub fn to_i16(v: F) -> Option<i16> {
+    let low: F = of32(-2147483648);
+    let high: F = of32(2147483647);
+    if v >= low && v < high {
+        let w: i32 = v.cast();
+        if w >= -32768 && w <= 32767 { Some(w as i16) } else { None }
+    } else {
+        None
+    }
+}
+
+/// A box of floats, which starts empty and grows by points.
+#[derive(Clone, Copy, Drop)]
+pub struct RectF {
+    pub x_min: F,
+    pub y_min: F,
+    pub x_max: F,
+    pub y_max: F,
+}
+
+impl RectF {
+    pub fn new() -> RectF {
+        RectF { x_min: f32_max(), y_min: f32_max(), x_max: f32_min(), y_max: f32_min() }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.x_min == f32_max() && self.y_min == f32_max() && self.x_max == f32_min() && self.y_max == f32_min()
+    }
+
+    pub fn extend_by(&mut self, x: F, y: F) {
+        self.x_min = self.x_min.min(x);
+        self.y_min = self.y_min.min(y);
+        self.x_max = self.x_max.max(x);
+        self.y_max = self.y_max.max(y);
+    }
+
+    pub fn to_rect(&self) -> Option<Rect> {
+        Some(Rect {
+            x_min: to_i16(self.x_min)?,
+            y_min: to_i16(self.y_min)?,
+            x_max: to_i16(self.x_max)?,
+            y_max: to_i16(self.y_max)?,
+        })
+    }
+}
+
+/// An affine map `(x, y) ↦ (a x + c y + e, b x + d y + f)`.
+#[derive(Clone, Copy, Drop)]
+pub struct Transform {
+    pub a: F,
+    pub b: F,
+    pub c: F,
+    pub d: F,
+    pub e: F,
+    pub f: F,
+}
+
+impl Transform {
+    pub fn identity() -> Transform {
+        Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    }
+
+    /// `ts1` after `ts2`, as the crate's `Transform::combine`.
+    pub fn combine(ts1: Transform, ts2: Transform) -> Transform {
+        Transform {
+            a: ts1.a * ts2.a + ts1.c * ts2.b,
+            b: ts1.b * ts2.a + ts1.d * ts2.b,
+            c: ts1.a * ts2.c + ts1.c * ts2.d,
+            d: ts1.b * ts2.c + ts1.d * ts2.d,
+            e: ts1.a * ts2.e + ts1.c * ts2.f + ts1.e,
+            f: ts1.b * ts2.e + ts1.d * ts2.f + ts1.f,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0 && self.e == 0.0 && self.f == 0.0
+    }
+
+    pub fn apply(&self, x: F, y: F) -> (F, F) {
+        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+    }
+}

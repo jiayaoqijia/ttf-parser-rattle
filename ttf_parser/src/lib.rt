@@ -1,0 +1,23 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reads TrueType and OpenType fonts, as the Rust crate `ttf-parser` 0.25 does: the table directory, `head`, `hhea`,
+//! `maxp`, `hmtx`, `cmap`, `loca` and `glyf`, `CFF `, `OS/2`, `name` and `kern`.
+//!
+//! Every function ends and never panics, whatever the bytes. Every read is checked against the end of its data.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod bytes;
+pub mod cff;
+pub mod cmap;
+pub mod face;
+pub mod glyf;
+pub mod kern;
+pub mod names;
+pub mod outline;
+
+pub use face::{Face, FaceParsingError, RawFace};
+pub use names::{Name, Names};
+pub use outline::{F, Rect, Segment, Transform};

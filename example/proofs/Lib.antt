@@ -1,0 +1,10 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.ttf_parser.specs.Lemmas.Metrics use advance-past-last
+
+pub ruleset default_tactic = (auto, advance-past-last)

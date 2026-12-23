@@ -1,0 +1,201 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ttf_parser.crate.given use
+    cff-charstring-given, cff-charstring-size-type, cff-decimal-given, cff-font_dict_private-given, cff-impl-Charset-a-sid_to_gid-given, cff-impl-Dict-a-next-given, cff-impl-Dict-a-read_operands-given, cff-impl-FdSelect-a-font_dict_index-given, cff-impl-Machine-alternating_curves-given, cff-impl-Machine-alternating_lines-given, cff-impl-Machine-rcurveline-given, cff-impl-Machine-rlinecurve-given, cff-impl-Machine-rlineto-given, cff-impl-Machine-rrcurveto-given, cff-impl-Machine-straight_curves-given, cff-local_subrs_offset-given, cff-parse_charset-given, cff-real-given, cff-skip_number-given, cff-top_dict-given, face-collect-given, cmap-format12-given, cmap-format13-given, cmap-format4-given, cmap-header-given, face-impl-Face-a-glyph_index-given, face-impl-RawFace-a-table-given, glyf-outline_impl-given, glyf-outline_impl-size-type, glyf-simple_points-given, kern-pairs-given
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, length, pos, ℕ, ℤ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌<ℤ◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌
+
+abbrev pub cff-charstring-size {𝓁} : cff-charstring-size-type {𝓁}
+cff-charstring-size _ _ _ depth _ _ = 10 - depth
+
+abbrev pub glyf-outline_impl-size {𝓁} : glyf-outline_impl-size-type {𝓁}
+glyf-outline_impl-size _ _ depth _ _ = 32 - depth
+
+abbrev pub cff-decimal {𝓁} : cff-decimal-given {𝓁, _}
+cff-decimal = record {
+  loop-i = λ now. now.count ≤ now.i × now.i ≤ now.n × now.n ≤ 64 × now.point ≤ now.count;
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i-then-i-n = λ now. now.n ≤ 64 × now.count ≤ 64 × now.point ≤ 64 × pos 0 ≤ℤ now.exponent × now.exponent <ℤ pos 10000000;
+  loop-i-then-i-n-measure = λ now. now.n - now.i;
+  loop-k = λ now. pos 0 ≤ℤ now.value × now.value ≤ℤ pos 21474836735;
+  loop-k-measure = λ now. now.whole - now.k;
+}
+
+abbrev pub cff-real {𝓁} : cff-real-given {𝓁, _}
+cff-real = record {
+  loop-done = λ now. now.n ≤ 64 × now.args.p ≤ now.p;
+  loop-done-measure = λ now. length now.d - now.p;
+  loop-k = λ now. now.n ≤ 64 × now.args.p ≤ now.p;
+  loop-k-measure = λ now. 2 - now.k;
+}
+
+abbrev pub cff-skip_number {𝓁} : cff-skip_number-given {𝓁, _}
+cff-skip_number = record {
+  loop-done = λ now. now.args.p ≤ now.p;
+  loop-done-measure = λ now. length now.d - now.p;
+}
+
+abbrev pub cff-impl-Dict-a-next {𝓁} : cff-impl-Dict-a-next-given {𝓁, _}
+cff-impl-Dict-a-next = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.data - now.p;
+}
+
+abbrev pub cff-impl-Dict-a-read_operands {𝓁} : cff-impl-Dict-a-read_operands-given {𝓁, _}
+cff-impl-Dict-a-read_operands = record {
+  loop-p = λ now. now.self.old.len < 48;
+  loop-p-measure = λ now. length now.data - now.p;
+}
+
+abbrev pub cff-top_dict {𝓁} : cff-top_dict-given {𝓁, _}
+cff-top_dict = record {
+  loop-more = λ now. ⊤;
+  loop-more-measure = λ now. now.fuel;
+}
+
+abbrev pub cff-local_subrs_offset {𝓁} : cff-local_subrs_offset-given {𝓁, _}
+cff-local_subrs_offset = record {
+  loop-more = λ now. ⊤;
+  loop-more-measure = λ now. now.fuel;
+}
+
+abbrev pub cff-font_dict_private {𝓁} : cff-font_dict_private-given {𝓁, _}
+cff-font_dict_private = record {
+  loop-more = λ now. ⊤;
+  loop-more-measure = λ now. now.fuel;
+}
+
+abbrev pub cff-parse_charset {𝓁} : cff-parse_charset-given {𝓁, _}
+cff-parse_charset = record {
+  loop-total = λ now. now.count ≤ now.q × now.q ≤ length now.d.now + 1;
+  loop-total-measure = λ now. now.total;
+}
+
+abbrev pub cff-impl-Charset-a-sid_to_gid {𝓁} : cff-impl-Charset-a-sid_to_gid-given {𝓁, _}
+cff-impl-Charset-a-sid_to_gid = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.data - now.p;
+  loop-p-then-kind-eq12 = λ now. now.size ≤ 4;
+  loop-p-then-kind-eq12-measure = λ now. length now.data - now.p;
+}
+
+abbrev pub cff-impl-FdSelect-a-font_dict_index {𝓁} : cff-impl-FdSelect-a-font_dict_index-given {𝓁, _}
+cff-impl-FdSelect-a-font_dict_index = record {
+  loop-k = λ now. now.p ≡ 5 + 3 * now.k;
+  loop-k-measure = λ now. now.ranges - now.k;
+}
+
+abbrev pub cff-impl-Machine-rlineto {𝓁} : cff-impl-Machine-rlineto-given {𝓁, _}
+cff-impl-Machine-rlineto = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ 54;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-alternating_lines {𝓁} : cff-impl-Machine-alternating_lines-given {𝓁, _}
+cff-impl-Machine-alternating_lines = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ 54;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-rrcurveto {𝓁} : cff-impl-Machine-rrcurveto-given {𝓁, _}
+cff-impl-Machine-rrcurveto = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ 54;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-rcurveline {𝓁} : cff-impl-Machine-rcurveline-given {𝓁, _}
+cff-impl-Machine-rcurveline = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ 54;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-rlinecurve {𝓁} : cff-impl-Machine-rlinecurve-given {𝓁, _}
+cff-impl-Machine-rlinecurve = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-straight_curves {𝓁} : cff-impl-Machine-straight_curves-given {𝓁, _}
+cff-impl-Machine-straight_curves = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ 54;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-impl-Machine-alternating_curves {𝓁} : cff-impl-Machine-alternating_curves-given {𝓁, _}
+cff-impl-Machine-alternating_curves = record {
+  loop-i = λ now. now.n ≤ 48 × now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cff-charstring {𝓁} : cff-charstring-given {𝓁, _}
+cff-charstring = record {
+  loop-s = λ now. now.s ≤ length now.data.now;
+  loop-s-measure = λ now. length now.data - now.s;
+}
+
+abbrev pub glyf-simple_points {𝓁} : glyf-simple_points-given {𝓁, _}
+glyf-simple_points = record {
+  loop-left = λ now. now.flags_at ≤ 200000 × now.s ≤ length now.d.now + now.flags_at × now.left ≤ now.total × now.x_len ≤ 2 * (now.total - now.left) × now.y_len ≤ 2 * (now.total - now.left);
+  loop-left-measure = λ now. now.left;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.total - now.k;
+}
+
+abbrev pub face-collect {𝓁} : face-collect-given {𝓁, _}
+face-collect = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub glyf-outline_impl {𝓁} : glyf-outline_impl-given {𝓁, _}
+glyf-outline_impl = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.points - now.i;
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. length now.tail - now.p;
+}
+
+abbrev pub cmap-header {𝓁} : cmap-header-given {𝓁, _}
+cmap-header = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. 256 - now.k;
+}
+
+abbrev pub cmap-format4 {𝓁} : cmap-format4-given {𝓁, _}
+cmap-format4 = record {
+  loop-end = λ now. now.start ≤ now.end × now.end ≤ now.n × now.n ≤ 32767;
+  loop-end-measure = λ now. now.end - now.start;
+}
+
+abbrev pub cmap-format12 {𝓁} : cmap-format12-given {𝓁, _}
+cmap-format12 = record {
+  loop-size = λ now. now.base + now.size ≤ now.n × 1 ≤ now.size × now.n < 4294967296;
+  loop-size-measure = λ now. now.size;
+}
+
+abbrev pub cmap-format13 {𝓁} : cmap-format13-given {𝓁, _}
+cmap-format13 = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub face-impl-RawFace-a-table {𝓁} : face-impl-RawFace-a-table-given {𝓁, _}
+face-impl-RawFace-a-table = record {
+  loop-size = λ now. now.base + now.size ≤ now.n × 1 ≤ now.size × now.n ≤ 65535;
+  loop-size-measure = λ now. now.size;
+}
+
+abbrev pub face-impl-Face-a-glyph_index {𝓁} : face-impl-Face-a-glyph_index-given {𝓁, _}
+face-impl-Face-a-glyph_index = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub kern-pairs {𝓁} : kern-pairs-given {𝓁, _}
+kern-pairs = record {
+  loop-size = λ now. now.base + now.size ≤ now.n × 1 ≤ now.size × now.n ≤ 65535;
+  loop-size-measure = λ now. now.size;
+}

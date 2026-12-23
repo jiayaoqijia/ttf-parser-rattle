@@ -1,0 +1,20 @@
+[package]
+name = "ttf-parser-oracle"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+# The crate this port is compared with, at its default features.
+ttf-parser = "=0.25.1"
+# Freely licensed fonts, fetched by cargo: Libertinus Serif (OFL-1.1), New Computer Modern (GUST Font License),
+# DejaVu Sans Mono (Bitstream Vera License).
+typst-assets = { version = "=0.13.1", features = ["fonts"] }
+# Hack (MIT and Bitstream Vera), Noto Emoji (OFL-1.1), Ubuntu Light (Ubuntu Font Licence 1.0),
+# emoji-icon-font (MIT).
+epaint_default_fonts = "=0.31.1"
+
+[profile.release]
+debug-assertions = false
+overflow-checks = false

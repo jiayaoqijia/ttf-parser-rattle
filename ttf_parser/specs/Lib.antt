@@ -1,0 +1,11 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Bytes` says what the readers give; `Tables` defines the rule of `hmtx` and the segments and groups of `cmap`
+-- formats 4 and 12. Contracts mention nothing else. `Lemmas` has theorems about them for other projects.
+
+pub mod Bytes
+pub from Bytes use *
+pub mod Tables
+pub from Tables use *
+pub mod Lemmas

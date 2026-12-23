@@ -1,0 +1,74 @@
+// Copyright 2026 The ttf-parser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Big-endian numbers at an offset. Every read is checked: past the end it gives `None`.
+
+/// The byte at `p`.
+#[inline]
+pub fn u8_at(d: &[u8], p: usize) -> Option<u8>
+    ensures { result ≡ specs.byte_at d.now p }
+{
+    if p < d.len() { Some(d[p]) } else { None }
+}
+
+/// The `u16` at `p`.
+#[inline]
+pub fn u16_at(d: &[u8], p: usize) -> Option<u16>
+    ensures { result ≡ specs.be16 d.now p }
+{
+    if p < d.len() && d.len() - p >= 2 {
+        Some(d[p] as u16 * 256 + d[p + 1] as u16)
+    } else {
+        None
+    }
+}
+
+/// The `i16` at `p`.
+#[inline]
+pub fn i16_at(d: &[u8], p: usize) -> Option<i16>
+    ensures { result ≡ specs.opt_signed16 (specs.be16 d.now p) }
+{
+    match u16_at(d, p) {
+        Some(v) => Some(v.cast_signed()),
+        None => None,
+    }
+}
+
+/// The `u32` at `p`.
+#[inline]
+pub fn u32_at(d: &[u8], p: usize) -> Option<u32>
+    ensures { result ≡ specs.be32 d.now p }
+{
+    if p < d.len() && d.len() - p >= 4 {
+        Some(d[p] as u32 * 16777216 + d[p + 1] as u32 * 65536 + d[p + 2] as u32 * 256 + d[p + 3] as u32)
+    } else {
+        None
+    }
+}
+
+/// `n` bytes from `p` on are in `d`.
+#[inline]
+pub fn fits(d: &[u8], p: usize, n: usize) -> bool
+    ensures { result ≡ leb (p + n) (length d.now) }
+{
+    p <= d.len() && d.len() - p >= n
+}
+
+/// The `u16` at `p`, or 0 past the end.
+#[inline]
+pub fn u16_or0(d: &[u8], p: usize) -> u16
+    ensures { result ≡ specs.or0 (specs.be16 d.now p) }
+{
+    match u16_at(d, p) {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+/// The `i16` at `p`, or 0 past the end.
+#[inline]
+pub fn i16_or0(d: &[u8], p: usize) -> i16
+    ensures { result ≡ specs.signed16 (specs.or0 (specs.be16 d.now p)) }
+{
+    u16_or0(d, p).cast_signed()
+}

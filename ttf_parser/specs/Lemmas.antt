@@ -1,0 +1,6 @@
+-- Copyright 2026 The ttf-parser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Theorems about the specs, for other projects: `Rattle.ttf_parser.specs.Lemmas.NAME`.
+
+pub mod Metrics
