@@ -80,3 +80,9 @@ A program of yours that uses the library needs its own build, and gets its own p
 The [quickstart](README.md#quickstart) has the steps. Trust Bazel's exit status: `bazel build //...` ends with 0 only
 if every proof was accepted. If any axiom was used, Rattle prints it and lists it in `NAME.verdict.axioms`. There
 should be none.
+
+## What ending doesn't mean
+
+Every function ends, for every font, and that is proved. How long it takes isn't. Composite glyphs and CFF subroutines
+may use each other several times on each level, so the work for one glyph can double, or more, with each of the 32 or 10
+levels. See the limits in the [README](README.md).
